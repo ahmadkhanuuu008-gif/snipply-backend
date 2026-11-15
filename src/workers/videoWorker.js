@@ -197,7 +197,7 @@ async function processVideoJob(data) {
 
 // ── BullMQ worker (starts on require, same as a separate worker script) ───────
 let worker = null;
-if (connection.host && connection.password) {
+if (connection.host && connection.password && process.env.REDIS_ENABLED === 'true') {
   worker = new Worker('video-processing', async (job) => processVideoJob(job.data), {
     connection,
     concurrency: 1,
@@ -205,7 +205,7 @@ if (connection.host && connection.password) {
   worker.on('completed', (job) => console.log(`[bullmq] job ${job.id} completed`));
   worker.on('failed', (job, err) => console.log(`[bullmq] job ${job?.id} failed: ${err.message}`));
 } else {
-  console.warn('[bullmq] UPSTASH_REDIS_* not set — queue worker disabled (inline fallback still works)');
+  console.warn('[bullmq] Redis polling disabled (REDIS_ENABLED!=true) — inline processing only');
 }
 
 // Helper: download a file over HTTPS (supports redirects)

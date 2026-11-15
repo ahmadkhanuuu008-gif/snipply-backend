@@ -9,9 +9,13 @@ const connection = {
   tls: {}
 };
 
+// BullMQ's blocked-wait polling burns ~30K+ Redis commands/day even with zero jobs,
+// which exhausts Upstash's 500K/month free quota in ~2 weeks. Redis is only needed
+// when running multiple backend instances; default to inline processing unless
+// REDIS_ENABLED=true is explicitly set.
 let videoQueue = null;
 try {
-  if (connection.host && connection.password) {
+  if (connection.host && connection.password && process.env.REDIS_ENABLED === 'true') {
     videoQueue = new Queue('video-processing', { connection });
   }
 } catch (err) {
