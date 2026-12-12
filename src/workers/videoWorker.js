@@ -21,6 +21,11 @@ const connection = {
   tls: {},
 };
 
+// Pipeline statuses the frontend maps to progress percentages
+const ACTIVE_STATUSES = ['queued', 'processing', 'uploading', 'transcribing', 'finding_moments', 'cutting_clips', 'adding_captions'];
+
+const LENGTH_SECONDS = { '30': 30, '60': 60, '90': 90 };
+
 // ── Core pipeline (shared by BullMQ worker and inline fallback) ───────────────
 async function processVideoJob(data) {
   const { videoId, userId, fileKey } = data;
@@ -29,8 +34,36 @@ async function processVideoJob(data) {
   try {
     fs.mkdirSync(tmpDir, { recursive: true });
 
-    // 1. status → processing
-    await supabase.from('videos').update({ status: 'processing' }).eq('id', videoId);
+    // 0. Load Clip Settings (DB record wins over job payload)
+    let settings = {};
+    try {
+      const { data: row } = await supabase
+        .from('videos')
+        .select('settings, youtube_url')
+        .eq('id', videoId)
+        .single();
+      settings = { ...(row?.settings || {}), ...(data.settings || {}) };
+      if (!data.youtubeUrl && row?.youtube_url) data.youtubeUrl = row.youtube_url;
+    } catch {
+      settings = data.settings || {};
+    }
+
+    const aspectRatio = settings.aspectRatio || '9:16';
+    const exportSize = settings.exportSize && settings.exportSize !== 'auto' ? settings.exportSize : 'auto';
+    const captionsEnabled = settings.captionsEnabled !== false;
+    const clipCountLimit = /^\d+$/.test(String(settings.clipCount || '')) ? Number(settings.clipCount) : 5;
+    const fallbackLength = LENGTH_SECONDS[String(settings.clipLength || '')] || 45;
+
+    const setStatus = async (status) => {
+      try {
+        await supabase.from('videos').update({ status }).eq('id', videoId);
+      } catch (err) {
+        console.log(`[worker] status update to ${status} failed: ${err.message}`);
+      }
+    };
+
+    // 1. status → uploading
+    await setStatus('uploading');
 
     // 2. Download video
     let videoPath = null;
@@ -55,6 +88,7 @@ async function processVideoJob(data) {
     console.log(`[worker] duration=${duration.toFixed(1)}s`);
 
     // 4. Extract audio + transcribe
+    await setStatus('transcribing');
     let transcription = null;
     let transcript = '';
     try {
@@ -68,9 +102,10 @@ async function processVideoJob(data) {
     }
 
     // 5. Find viral moments: Gemini → Groq LLM → evenly spaced fallback
+    await setStatus('finding_moments');
     let moments = [];
     try {
-      const res = await findViralMoments(transcript, duration);
+      const res = await findViralMoments(transcript, duration, settings);
       moments = res.clips;
       console.log(`[worker] Gemini moments: ${moments.length}`);
     } catch (err1) {
@@ -81,7 +116,7 @@ async function processVideoJob(data) {
         console.log(`[worker] Groq moments: ${moments.length}`);
       } catch (err2) {
         console.log(`[worker] Groq moments failed: ${err2.message.slice(0, 140)} — fallback evenly spaced`);
-        moments = evenlySpacedClips(duration, 45, 5).map((c, i) => ({
+        moments = evenlySpacedClips(duration, fallbackLength, clipCountLimit).map((c, i) => ({
           ...c,
           title: `Highlight ${i + 1}`,
           score: 70,
@@ -89,7 +124,7 @@ async function processVideoJob(data) {
       }
     }
 
-    // Normalize: clamp, sort, de-overlap, cap 5, min length 5s
+    // Normalize: clamp, sort, de-overlap, cap at clip count, min length 5s
     moments = moments
       .map((m) => ({
         ...m,
@@ -104,28 +139,48 @@ async function processVideoJob(data) {
       if (last && m.start < last.end) continue; // overlapping → skip
       deduped.push(m);
     }
-    moments = deduped.slice(0, 5);
+    moments = deduped.slice(0, clipCountLimit);
     if (moments.length === 0) {
-      moments = [{ start: 0, end: Math.min(duration, 45), title: 'Highlight 1', score: 70 }];
+      moments = [{ start: 0, end: Math.min(duration, fallbackLength), title: 'Highlight 1', score: 70 }];
     }
-    console.log(`[worker] final moments: ${moments.length}`);
+    console.log(`[worker] final moments: ${moments.length} (ratio=${aspectRatio}, size=${exportSize}, captions=${captionsEnabled})`);
 
-    // 6. Create clips: cut → 9:16 → burn captions → upload
-    const createdClips = [];
+    // 6a. Cut every clip to the chosen aspect ratio
+    await setStatus('cutting_clips');
+    const rawClips = [];
     for (let i = 0; i < moments.length; i++) {
       const moment = moments[i];
       const rawPath = path.join(tmpDir, `raw-${i}.mp4`);
+
+      if (!fs.existsSync(videoPath)) throw new Error('Input video file missing before clip cutting');
+      await makeClip(videoPath, moment.start, moment.end, rawPath, aspectRatio, exportSize);
+      rawClips.push(rawPath);
+      console.log(`[worker] clip ${i + 1}/${moments.length} cut`);
+    }
+
+    // 6b. Burn captions (when enabled + we have timing) and upload
+    if (captionsEnabled && transcription) await setStatus('adding_captions');
+    const captionStyle = {
+      textColor: settings.textColor,
+      highlightColor: settings.highlightColor,
+      font: settings.font,
+      captionSize: settings.captionSize,
+      captionOpacity: settings.captionOpacity,
+      aspectRatio,
+      captionStyle: settings.captionStyle,
+    };
+
+    const createdClips = [];
+    for (let i = 0; i < moments.length; i++) {
+      const moment = moments[i];
+      const rawPath = rawClips[i];
       const assPath = path.join(tmpDir, `caps-${i}.ass`);
       const finalPath = path.join(tmpDir, `final-${i}.mp4`);
 
-      if (!fs.existsSync(videoPath)) throw new Error('Input video file missing before clip cutting');
-      await makeClip(videoPath, moment.start, moment.end, rawPath);
-
-      // Burn captions when we have word/segment timing
       let captioned = false;
-      if (transcription) {
+      if (captionsEnabled && transcription) {
         try {
-          if (buildAssFile(assPath, transcription, moment.start, moment.end)) {
+          if (buildAssFile(assPath, transcription, moment.start, moment.end, captionStyle)) {
             await burnCaptions(rawPath, assPath, finalPath);
             captioned = fs.existsSync(finalPath) && fs.statSync(finalPath).size > 10000;
           }
@@ -149,7 +204,7 @@ async function processVideoJob(data) {
           file_key: clipFileName,
           title: moment.title || `Clip ${i + 1}`,
           start_time: Math.round((moment.start || 0) * 10) / 10,
-          end_time: Math.round((moment.end || (moment.start + 45)) * 10) / 10,
+          end_time: Math.round((moment.end || (moment.start + fallbackLength)) * 10) / 10,
           virality_score: Math.round(Number(moment.score) || 70),
           duration: Math.round((moment.end - moment.start) * 10) / 10,
         })
@@ -245,4 +300,4 @@ function evenlySpacedClips(duration, length = 45, max = 5) {
   return clips;
 }
 
-module.exports = { worker, processVideoJob };
+module.exports = { worker, processVideoJob, ACTIVE_STATUSES };

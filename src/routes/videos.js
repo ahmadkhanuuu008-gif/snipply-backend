@@ -64,7 +64,7 @@ router.post('/upload-url', auth, async (req, res) => {
         user_id: req.user.id,
         file_key: fileKey,
         original_name: filename || 'Uploaded video',
-        status: 'pending'
+        status: 'draft'
       })
       .select()
       .single();
@@ -78,9 +78,11 @@ router.post('/upload-url', auth, async (req, res) => {
 });
 
 // Process a YouTube URL (auth + 10/month usage limit)
+// Pass { draft: true } to only create the video record (status 'draft') so the
+// user can configure Clip Settings before any processing starts.
 router.post('/youtube', auth, usageLimit, async (req, res) => {
   try {
-    const { url } = req.body;
+    const { url, draft } = req.body;
 
     if (!url) {
       return res.status(400).json({ error: 'YouTube URL is required' });
@@ -101,7 +103,7 @@ router.post('/youtube', auth, usageLimit, async (req, res) => {
         user_id: userId,
         file_key: `youtube/${userId}/${videoId}`,
         original_name: title,
-        status: 'pending',
+        status: draft ? 'draft' : 'pending',
         youtube_url: url,
         youtube_id: videoId,
         source: 'youtube',
@@ -112,6 +114,11 @@ router.post('/youtube', auth, usageLimit, async (req, res) => {
 
     if (error) {
       return res.status(500).json({ error: error.message });
+    }
+
+    // Draft mode: just return the record so the user can review Clip Settings
+    if (draft) {
+      return res.json({ videoId: video.id, title, draft: true });
     }
 
     // Queue processing (falls back to inline processing if Redis is down)
@@ -138,10 +145,11 @@ router.post('/youtube', auth, usageLimit, async (req, res) => {
   }
 });
 
-// Start processing after upload complete
+// Start processing after upload complete (accepts Clip Settings in body)
 router.post('/:videoId/process', auth, usageLimit, async (req, res) => {
   try {
     const { videoId } = req.params;
+    const { settings } = req.body || {};
 
     // Verify video belongs to user
     const { data: video } = await supabase
@@ -155,11 +163,29 @@ router.post('/:videoId/process', auth, usageLimit, async (req, res) => {
       return res.status(404).json({ error: 'Video not found' });
     }
 
-    // Add to processing queue
+    // Guard against double-queueing an already active job
+    const activeStatuses = ['queued', 'processing', 'uploading', 'transcribing', 'finding_moments', 'cutting_clips', 'adding_captions'];
+    if (activeStatuses.includes(video.status)) {
+      return res.status(409).json({ error: 'This video is already being processed' });
+    }
+
+    // Persist Clip Settings on the video record (jsonb column)
+    const savedSettings = settings && typeof settings === 'object' ? settings : (video.settings || {});
+    if (settings && typeof settings === 'object') {
+      const { error: saveErr } = await supabase
+        .from('videos')
+        .update({ settings: savedSettings })
+        .eq('id', videoId);
+      if (saveErr) return res.status(500).json({ error: saveErr.message });
+    }
+
+    // Add to processing queue (settings + youtube URL ride along in job data)
     await addVideoJob({
       videoId: video.id,
       userId: req.user.id,
-      fileKey: video.file_key
+      fileKey: video.file_key,
+      youtubeUrl: video.youtube_url || undefined,
+      settings: savedSettings
     });
 
     // Update video status
@@ -179,7 +205,7 @@ router.get('/:videoId/status', auth, async (req, res) => {
   try {
     const { data: video } = await supabase
       .from('videos')
-      .select('id, status, error, clips_count, created_at')
+      .select('id, status, error, clips_count, original_name, created_at')
       .eq('id', req.params.videoId)
       .eq('user_id', req.user.id)
       .single();

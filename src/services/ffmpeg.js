@@ -28,10 +28,31 @@ async function extractAudioWav(videoPath, outputPath) {
   return outputPath;
 }
 
-// Cut + convert to 9:16 vertical (1080x1920) in one pass
-async function makeClip(videoPath, start, end, outputPath) {
+// Cut + convert to the requested aspect ratio in one pass
+const ASPECT_MAP = {
+  '9:16': { w: 1080, h: 1920 },
+  '4:5': { w: 1080, h: 1350 },
+  '3:4': { w: 1080, h: 1440 },
+  '1:1': { w: 1080, h: 1080 },
+  '4:3': { w: 1440, h: 1080 },
+  '16:9': { w: 1920, h: 1080 },
+};
+
+const even = (n) => Math.round(n / 2) * 2;
+
+// Output dimensions for an aspect ratio ('auto' exportSize = 1080p base)
+function getAspectDimensions(ratio, exportSize) {
+  const base = ASPECT_MAP[ratio] || ASPECT_MAP['9:16'];
+  if (exportSize === '720p') {
+    return { w: even(base.w * (2 / 3)), h: even(base.h * (2 / 3)) };
+  }
+  return { w: base.w, h: base.h };
+}
+
+async function makeClip(videoPath, start, end, outputPath, ratio = '9:16', exportSize = 'auto') {
   const duration = Math.max(0.5, end - start);
-  const vf = 'scale=720:1280:force_original_aspect_ratio=decrease,pad=720:1280:(ow-iw)/2:(oh-ih)/2';
+  const { w, h } = getAspectDimensions(ratio, exportSize);
+  const vf = `scale=${w}:${h}:force_original_aspect_ratio=decrease,pad=${w}:${h}:(ow-iw)/2:(oh-ih)/2`;
   const cmdWithCodecs =
     `ffmpeg -ss ${start} -i "${videoPath}" -t ${duration} ` +
     `-vf "${vf}" ` +
@@ -55,6 +76,20 @@ async function makeClip(videoPath, start, end, outputPath) {
   return outputPath;
 }
 
+// Standalone reframe helper (used when a clip needs a ratio change after cutting)
+async function convertToAspectRatio(inputPath, outputPath, ratio = '9:16', exportSize = 'auto') {
+  const { w, h } = getAspectDimensions(ratio, exportSize);
+  try {
+    await execAsync(
+      `ffmpeg -i "${inputPath}" -vf "scale=${w}:${h}:force_original_aspect_ratio=decrease,pad=${w}:${h}:(ow-iw)/2:(oh-ih)/2" -c:a copy "${outputPath}" -y`,
+      OPTS
+    );
+  } catch (err) {
+    throw ffmpegError(err, `convertToAspectRatio(${ratio}): ${inputPath} -> ${outputPath}`);
+  }
+  return outputPath;
+}
+
 // Get video duration via ffprobe
 async function getVideoDuration(videoPath) {
   const { stdout } = await execAsync(
@@ -64,4 +99,4 @@ async function getVideoDuration(videoPath) {
   return parseFloat(stdout.trim());
 }
 
-module.exports = { extractAudioWav, makeClip, getVideoDuration };
+module.exports = { extractAudioWav, makeClip, getVideoDuration, getAspectDimensions, convertToAspectRatio };
