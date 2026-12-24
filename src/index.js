@@ -33,6 +33,12 @@ app.get('/health', (req, res) => {
   res.json({ status: 'ok', service: 'snipply-backend' });
 });
 
+// Real caption styles the backend can burn (frontend picker should use these)
+app.get('/api/caption-styles', (req, res) => {
+  const { listCaptionStyles } = require('./services/captionStyles');
+  res.json({ styles: listCaptionStyles() });
+});
+
 // 404 handler
 app.use((req, res) => {
   res.status(404).json({ error: 'Route not found' });
