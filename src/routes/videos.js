@@ -6,6 +6,8 @@ const { getPresignedUploadUrl, getSignedUrl, uploadFile } = require('../services
 const { getYouTubeVideoId, getYouTubeTitle } = require('../services/youtube');
 const { addVideoJob } = require('../services/queue');
 const { claimSlot, refundSlot, getUsage, hashIp, isGuestUser, limitMessage, monthPeriod } = require('../services/usage');
+const { validateSettings } = require('../services/settingsSchema');
+const { validateVideoMeta } = require('../services/uploadValidation');
 const { v4: uuidv4 } = require('uuid');
 
 // Everything a clip-start needs to reserve/refund a usage slot
@@ -49,13 +51,9 @@ router.post('/upload-url', auth, turnstile, async (req, res) => {
   try {
     const { filename, contentType, fileSize } = req.body;
 
-    // Free tier upload cap: 400MB (processing runs on free infrastructure)
-    const maxSize = 400 * 1024 * 1024;
-    if (fileSize > maxSize) {
-      return res.status(400).json({
-        error: 'File too large. Free uploads up to 400MB — use a YouTube link for longer videos.'
-      });
-    }
+    // Extension/MIME allowlist + 400MB cap (bytes are re-sniffed in the worker)
+    const meta = validateVideoMeta({ filename, contentType, fileSize });
+    if (!meta.ok) return res.status(400).json({ error: meta.error });
 
     const fileKey = `uploads/${req.user.id}/${uuidv4()}-${(filename || 'video.mp4').replace(/[^a-zA-Z0-9._-]/g, '_')}`;
     const uploadUrl = await getPresignedUploadUrl(fileKey, contentType || 'video/mp4');
@@ -187,7 +185,7 @@ router.post('/:videoId/process', auth, turnstile, async (req, res) => {
   let claimed = false;
   try {
     const { videoId } = req.params;
-    const { settings } = req.body || {};
+    const { settings, saveBrandKit } = req.body || {};
 
     // Verify video belongs to user
     const { data: video } = await supabase
@@ -202,19 +200,35 @@ router.post('/:videoId/process', auth, turnstile, async (req, res) => {
     }
 
     // Guard against double-queueing an already active job
-    const activeStatuses = ['queued', 'processing', 'uploading', 'transcribing', 'finding_moments', 'cutting_clips', 'adding_captions'];
+    const activeStatuses = ['queued', 'processing', 'uploading', 'transcribing', 'finding_moments', 'cutting_clips', 'reframing', 'adding_captions', 'applying_look'];
     if (activeStatuses.includes(video.status)) {
       return res.status(409).json({ error: 'This video is already being processed' });
     }
 
-    // Persist Clip Settings on the video record (jsonb column)
-    const savedSettings = settings && typeof settings === 'object' ? settings : (video.settings || {});
-    if (settings && typeof settings === 'object') {
-      const { error: saveErr } = await supabase
-        .from('videos')
-        .update({ settings: savedSettings })
-        .eq('id', videoId);
-      if (saveErr) return res.status(500).json({ error: saveErr.message });
+    // Validate + normalize Clip Settings — the worker only ever sees settings
+    // that passed the schema, so output matches what the user chose.
+    const incoming = settings && typeof settings === 'object' && !Array.isArray(settings)
+      ? { ...(video.settings || {}), ...settings }
+      : (video.settings || {});
+    const validated = validateSettings(incoming);
+    if (!validated.ok) {
+      return res.status(400).json({ error: 'Invalid clip settings', details: validated.errors });
+    }
+    const savedSettings = validated.settings;
+    const { error: saveErr } = await supabase
+      .from('videos')
+      .update({ settings: savedSettings })
+      .eq('id', videoId);
+    if (saveErr) return res.status(500).json({ error: saveErr.message });
+
+    // Optionally persist this look as the account's brand kit
+    if (saveBrandKit) {
+      try {
+        const { saveBrandKitFor } = require('../services/brandKit');
+        await saveBrandKitFor(req.user.id, savedSettings);
+      } catch (err) {
+        console.log(`[brandKit] save failed: ${err.message}`);
+      }
     }
 
     // Reserve a clip slot (atomic — parallel requests can't bypass the limit)
@@ -274,7 +288,7 @@ router.get('/:videoId/status', auth, async (req, res) => {
   try {
     const { data: video } = await supabase
       .from('videos')
-      .select('id, status, error, clips_count, original_name, created_at')
+      .select('id, status, progress, error, clips_count, original_name, created_at')
       .eq('id', req.params.videoId)
       .eq('user_id', req.user.id)
       .single();

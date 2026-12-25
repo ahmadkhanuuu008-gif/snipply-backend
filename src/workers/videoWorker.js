@@ -4,12 +4,19 @@ const fs = require('fs');
 const { v4: uuidv4 } = require('uuid');
 const supabase = require('../config/supabase');
 const { getPresignedDownloadUrl, deleteFile, uploadFile } = require('../services/storage');
-const { downloadYouTubeVideo, downloadYouTubeVideoDir } = require('../services/youtube');
-const { extractAudioWav, getVideoDuration, makeClip } = require('../services/ffmpeg');
+const { downloadYouTubeVideoDir } = require('../services/youtube');
+const { extractAudioWav, getVideoDuration, getVideoInfo, makeClip, cutSegment, getAspectDimensions } = require('../services/ffmpeg');
 const { transcribeAudio } = require('../services/whisper');
 const { findViralMoments } = require('../services/gemini');
 const { findViralMomentsGroq } = require('../services/groqMoments');
-const { buildAssFile, burnCaptions } = require('../services/captions');
+const { buildAssFile, groupWords } = require('../services/captions');
+const { resolveCaptionStyle } = require('../services/captionStyles');
+const { createProgressReporter, ACTIVE_STATUSES } = require('../services/progress');
+const { validateSettings } = require('../services/settingsSchema');
+const { validateVideoFile } = require('../services/uploadValidation');
+const { trackFaces, buildReframeChain } = require('../services/reframe');
+const { renderFinal, appendEndCard } = require('../services/extras');
+const { translateLines } = require('../services/translate');
 const https = require('https');
 
 const connection = {
@@ -21,49 +28,50 @@ const connection = {
   tls: {},
 };
 
-// Pipeline statuses the frontend maps to progress percentages
-const ACTIVE_STATUSES = ['queued', 'processing', 'uploading', 'transcribing', 'finding_moments', 'cutting_clips', 'adding_captions'];
-
 const LENGTH_SECONDS = { '30': 30, '60': 60, '90': 90 };
+
+const MIME_EXT = {
+  'audio/mpeg': 'mp3', 'audio/wav': 'wav', 'audio/x-wav': 'wav',
+  'audio/mp4': 'm4a', 'audio/aac': 'aac', 'audio/ogg': 'ogg', 'audio/flac': 'flac',
+  'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp', 'image/gif': 'gif',
+  'video/mp4': 'mp4', 'video/quicktime': 'mov', 'video/webm': 'webm',
+};
 
 // ── Core pipeline (shared by BullMQ worker and inline fallback) ───────────────
 async function processVideoJob(data) {
   const { videoId, userId, fileKey } = data;
   const tmpDir = path.join(require('os').tmpdir(), `snipply-${uuidv4()}`);
+  const progress = createProgressReporter(supabase, videoId, console);
 
   try {
     fs.mkdirSync(tmpDir, { recursive: true });
 
-    // 0. Load Clip Settings (DB record wins over job payload)
-    let settings = {};
+    // 0. Load Clip Settings (DB record wins over job payload), validate → normalized
+    let raw = {};
     try {
       const { data: row } = await supabase
         .from('videos')
         .select('settings, youtube_url')
         .eq('id', videoId)
         .single();
-      settings = { ...(row?.settings || {}), ...(data.settings || {}) };
+      raw = { ...(row?.settings || {}), ...(data.settings || {}) };
       if (!data.youtubeUrl && row?.youtube_url) data.youtubeUrl = row.youtube_url;
     } catch {
-      settings = data.settings || {};
+      raw = data.settings || {};
     }
+    const validated = validateSettings(raw);
+    if (!validated.ok) console.log(`[worker] settings had errors (defaults applied): ${validated.errors.join('; ')}`);
+    const settings = validated.ok ? validated.settings : validateSettings({}).settings;
 
     const aspectRatio = settings.aspectRatio || '9:16';
-    const exportSize = settings.exportSize && settings.exportSize !== 'auto' ? settings.exportSize : 'auto';
+    const exportSize = !settings.exportSize || settings.exportSize === 'auto' ? '1080' : settings.exportSize;
     const captionsEnabled = settings.captionsEnabled !== false;
+    const followFace = settings.followFace !== false;
     const clipCountLimit = /^\d+$/.test(String(settings.clipCount || '')) ? Number(settings.clipCount) : 5;
     const fallbackLength = LENGTH_SECONDS[String(settings.clipLength || '')] || 45;
 
-    const setStatus = async (status) => {
-      try {
-        await supabase.from('videos').update({ status }).eq('id', videoId);
-      } catch (err) {
-        console.log(`[worker] status update to ${status} failed: ${err.message}`);
-      }
-    };
-
-    // 1. status → uploading
-    await setStatus('uploading');
+    // 1. status → uploading (real percent starts here)
+    await progress.stage('uploading');
 
     // 2. Download video
     let videoPath = null;
@@ -76,33 +84,58 @@ async function processVideoJob(data) {
       const downloadUrl = await getPresignedDownloadUrl(fileKey);
       videoPath = path.join(tmpDir, 'original.bin');
       await downloadFile(downloadUrl, videoPath);
+      // Uploads must be real videos — magic-byte check before any processing
+      const sniffed = validateVideoFile(videoPath);
+      if (!sniffed.ok) throw new Error(sniffed.error);
     }
+    await progress.fraction(1);
     console.log(`[worker] downloaded video for job ${videoId}`);
 
-    // 3. Duration
+    // 3. Probe duration + dimensions/fps (needed for face-crop math)
     let duration = NaN;
-    try {
-      duration = await getVideoDuration(videoPath);
-    } catch {}
+    try { duration = await getVideoDuration(videoPath); } catch {}
     if (!duration || !isFinite(duration) || duration <= 0) duration = 180;
-    console.log(`[worker] duration=${duration.toFixed(1)}s`);
+    let info = { width: 1920, height: 1080, fps: 30 };
+    try { info = await getVideoInfo(videoPath); } catch {}
+    console.log(`[worker] duration=${duration.toFixed(1)}s ${info.width}x${info.height}@${info.fps.toFixed(2)}fps`);
 
-    // 4. Extract audio + transcribe
-    await setStatus('transcribing');
+    // 4. Extract audio + transcribe (spoken language feeds Whisper)
+    await progress.stage('transcribing');
     let transcription = null;
     let transcript = '';
     try {
       const audioPath = path.join(tmpDir, 'audio.wav');
       await extractAudioWav(videoPath, audioPath);
-      transcription = await transcribeAudio(audioPath);
+      const langOpts = settings.spokenLanguage && settings.spokenLanguage !== 'auto'
+        ? { language: settings.spokenLanguage }
+        : {};
+      transcription = await transcribeAudio(audioPath, langOpts);
       transcript = transcription?.text || '';
       console.log(`[worker] transcript len=${transcript.length}`);
     } catch (err) {
       console.log(`[worker] transcription failed (will proceed without captions): ${err.message}`);
     }
 
-    // 5. Find viral moments: Gemini → Groq LLM → evenly spaced fallback
-    await setStatus('finding_moments');
+    // 5. Translation (written language) + find viral moments
+    await progress.stage('finding_moments', 0);
+    let translations = null;
+    if (captionsEnabled && transcription?.words?.length && settings.writtenLanguage) {
+      try {
+        const tpl = resolveCaptionStyle(settings.captionStyle);
+        const lines = groupWords(transcription.words, tpl ? tpl.per : 4, tpl && tpl.per > 4 ? 42 : 18)
+          .map((l) => l.map((w) => w.word).join(' '));
+        const uniq = [...new Set(lines)];
+        const translated = await translateLines(uniq, settings.writtenLanguage, {
+          spokenLanguage: settings.spokenLanguage,
+        });
+        translations = Object.fromEntries(uniq.map((t, i) => [t, translated[i]]));
+        console.log(`[worker] translated ${uniq.length} caption lines → ${settings.writtenLanguage}`);
+      } catch (err) {
+        console.log(`[worker] translation failed (captions stay in source language): ${err.message}`);
+      }
+    }
+    await progress.fraction(0.4);
+
     let moments = [];
     try {
       const res = await findViralMoments(transcript, duration, settings);
@@ -124,7 +157,7 @@ async function processVideoJob(data) {
       }
     }
 
-    // Normalize: clamp, sort, de-overlap, cap at clip count, min length 5s
+    // Normalize: clamp, sort, de-overlap, enforce chosen clip length + count
     moments = moments
       .map((m) => ({
         ...m,
@@ -139,57 +172,134 @@ async function processVideoJob(data) {
       if (last && m.start < last.end) continue; // overlapping → skip
       deduped.push(m);
     }
-    moments = deduped.slice(0, clipCountLimit);
+    moments = deduped;
+    if (settings.clipLength !== 'auto') {
+      const L = LENGTH_SECONDS[String(settings.clipLength)] || fallbackLength;
+      moments = moments
+        .map((m) => ({ ...m, end: Math.min(duration, m.start + L) }))
+        .filter((m) => m.end - m.start >= 5);
+    }
+    moments = moments.slice(0, clipCountLimit);
     if (moments.length === 0) {
       moments = [{ start: 0, end: Math.min(duration, fallbackLength), title: 'Highlight 1', score: 70 }];
     }
-    console.log(`[worker] final moments: ${moments.length} (ratio=${aspectRatio}, size=${exportSize}, captions=${captionsEnabled})`);
+    await progress.fraction(1);
+    console.log(`[worker] final moments: ${moments.length} (ratio=${aspectRatio}, size=${exportSize}, captions=${captionsEnabled}, followFace=${followFace})`);
 
-    // 6a. Cut every clip to the chosen aspect ratio
-    await setStatus('cutting_clips');
-    const rawClips = [];
+    // 6. CUT — to the chosen aspect (followFace defers the crop to the reframe stage)
+    await progress.stage('cutting_clips');
+    const segPaths = [];
     for (let i = 0; i < moments.length; i++) {
       const moment = moments[i];
-      const rawPath = path.join(tmpDir, `raw-${i}.mp4`);
-
+      const segPath = path.join(tmpDir, `seg-${i}.mp4`);
       if (!fs.existsSync(videoPath)) throw new Error('Input video file missing before clip cutting');
-      await makeClip(videoPath, moment.start, moment.end, rawPath, aspectRatio, exportSize);
-      rawClips.push(rawPath);
+      if (followFace) {
+        await cutSegment(videoPath, moment.start, moment.end, segPath, { cwd: tmpDir });
+      } else {
+        await makeClip(videoPath, moment.start, moment.end, segPath, aspectRatio, exportSize, { cwd: tmpDir });
+      }
+      segPaths.push(segPath);
+      await progress.item(i, moments.length);
       console.log(`[worker] clip ${i + 1}/${moments.length} cut`);
     }
 
-    // 6b. Burn captions (when enabled + we have timing) and upload
-    if (captionsEnabled && transcription) await setStatus('adding_captions');
+    // 7. REFRAME — face-tracked crop gluing to the speaker (followFace only)
+    await progress.stage('reframing');
+    const framedPaths = [];
+    for (let i = 0; i < moments.length; i++) {
+      const moment = moments[i];
+      const outPath = path.join(tmpDir, `frame-${i}.mp4`);
+      if (followFace) {
+        let track = null;
+        try {
+          track = await trackFaces(videoPath, moment.start, moment.end, tmpDir);
+        } catch {}
+        const chain = await buildReframeChain({
+          ratio: aspectRatio, exportSize, followFace: true, track,
+          iw: info.width, ih: info.height, fps: info.fps, start: moment.start,
+        });
+        await makeClip(segPaths[i], 0, moment.end - moment.start, outPath, aspectRatio, exportSize, {
+          preFilter: chain, cwd: tmpDir,
+        });
+      } else {
+        fs.copyFileSync(segPaths[i], outPath); // already reframed during cutting
+      }
+      framedPaths.push(outPath);
+      await progress.item(i, moments.length);
+    }
+
+    // 8. CAPTIONS — build .ass per clip (translations already applied)
+    await progress.stage('adding_captions');
     const captionStyle = {
       textColor: settings.textColor,
       highlightColor: settings.highlightColor,
+      highlight2Color: settings.highlight2Color,
       font: settings.font,
       captionSize: settings.captionSize,
       captionOpacity: settings.captionOpacity,
+      captionShadow: settings.captionShadow,
+      captionX: settings.captionX,
+      captionY: settings.captionY,
+      captionBackground: settings.captionBackground,
+      captionEffect: settings.captionEffect,
       aspectRatio,
+      exportSize,
       captionStyle: settings.captionStyle,
+      translations,
     };
+    const assPaths = [];
+    for (let i = 0; i < moments.length; i++) {
+      let assPath = null;
+      if (captionsEnabled && transcription) {
+        try {
+          assPath = buildAssFile(
+            path.join(tmpDir, `caps-${i}.ass`),
+            transcription, moments[i].start, moments[i].end, captionStyle
+          );
+        } catch (err) {
+          console.log(`[worker] ASS build failed for clip ${i}: ${err.message.slice(0, 120)}`);
+        }
+      }
+      assPaths.push(assPath);
+      await progress.item(i, moments.length);
+    }
 
+    // 9. LOOK + SIGNATURE + MUSIC + END CARD — one encode, then upload
+    await progress.stage('applying_look');
+    const musicPath = settings.music ? await downloadAsset(settings.music, tmpDir, 'music') : null;
+    const logoPath = settings.signature && settings.signature.mode === 'logo'
+      ? await downloadAsset(settings.signature.logo, tmpDir, 'logo') : null;
+    const endCardPath = settings.endCard ? await downloadAsset(settings.endCard, tmpDir, 'endcard') : null;
+
+    const dims = getAspectDimensions(aspectRatio, exportSize);
     const createdClips = [];
     for (let i = 0; i < moments.length; i++) {
       const moment = moments[i];
-      const rawPath = rawClips[i];
-      const assPath = path.join(tmpDir, `caps-${i}.ass`);
-      const finalPath = path.join(tmpDir, `final-${i}.mp4`);
+      let finalPath = path.join(tmpDir, `final-${i}.mp4`);
 
-      let captioned = false;
-      if (captionsEnabled && transcription) {
-        try {
-          if (buildAssFile(assPath, transcription, moment.start, moment.end, captionStyle)) {
-            await burnCaptions(rawPath, assPath, finalPath);
-            captioned = fs.existsSync(finalPath) && fs.statSync(finalPath).size > 10000;
-          }
-        } catch (err) {
-          console.log(`[worker] captions failed for clip ${i}: ${err.message.slice(0, 120)}`);
-        }
+      await renderFinal({
+        input: framedPaths[i],
+        output: finalPath,
+        settings,
+        assPath: assPaths[i],
+        musicPath,
+        logoPath,
+        cwd: tmpDir,
+      });
+
+      if (endCardPath) {
+        const withCard = path.join(tmpDir, `card-${i}.mp4`);
+        await appendEndCard({
+          input: finalPath,
+          endcardPath: endCardPath,
+          kind: settings.endCard.type,
+          output: withCard,
+          dims,
+          duration: 2.5,
+          cwd: tmpDir,
+        });
+        finalPath = withCard;
       }
-      if (!captioned) fs.renameSync(rawPath, finalPath);
-      console.log(`[worker] clip ${i + 1}/${moments.length} ready (captions=${captioned})`);
 
       // Upload to Supabase Storage
       const clipFileName = `clips/${userId}/${videoId}/clip-${i + 1}-${Date.now()}.mp4`;
@@ -212,20 +322,19 @@ async function processVideoJob(data) {
         .single();
       if (clipErr) throw new Error(`Clip DB insert failed: ${clipErr.message}`);
       createdClips.push(clip);
+      await progress.item(i, moments.length);
+      console.log(`[worker] clip ${i + 1}/${moments.length} rendered + uploaded`);
     }
 
-    // 7. (usage is charged atomically at job-request time in /process and
-    //    refunded on failure — no counter bump here, that would double-charge)
-
-    // 8. Delete original upload from storage (uploaded files only)
+    // 10. Delete original upload from storage (uploaded files only)
     if (!data.youtubeUrl && fileKey) {
       try { await deleteFile(fileKey); } catch {}
     }
 
-    // 9. Mark done
+    // 11. Mark done — status completed at a real 100%
     await supabase
       .from('videos')
-      .update({ status: 'completed', clips_count: createdClips.length, error: null })
+      .update({ status: 'completed', progress: 100, clips_count: createdClips.length, error: null })
       .eq('id', videoId);
 
     console.log(`[worker] job ${videoId} done — ${createdClips.length} clips`);
@@ -249,6 +358,22 @@ async function processVideoJob(data) {
     throw err;
   } finally {
     try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch {}
+  }
+}
+
+// Download a settings asset (music / logo / end card) into tmpDir
+async function downloadAsset(asset, tmpDir, prefix) {
+  if (!asset || !asset.fileKey) return null;
+  try {
+    const url = await getPresignedDownloadUrl(asset.fileKey);
+    const ext = MIME_EXT[String(asset.contentType || '').split(';')[0].trim().toLowerCase()]
+      || (String(asset.name || '').match(/\.([a-z0-9]{1,5})$/i)?.[1]) || 'bin';
+    const dest = path.join(tmpDir, `${prefix}.${ext}`);
+    await downloadFile(url, dest);
+    return dest;
+  } catch (err) {
+    console.log(`[worker] asset download failed (${prefix}): ${err.message.slice(0, 120)} — continuing without it`);
+    return null;
   }
 }
 
