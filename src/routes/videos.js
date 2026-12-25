@@ -3,7 +3,8 @@ const auth = require('../middleware/auth');
 const usageLimit = require('../middleware/usageLimit');
 const supabase = require('../config/supabase');
 const { getPresignedUploadUrl, getSignedUrl, uploadFile } = require('../services/storage');
-const { getYouTubeVideoId, getYouTubeTitle } = require('../services/youtube');
+const { getYouTubeVideoId } = require('../services/youtube');
+const { getYouTubeTitle } = require('../services/videoTitle');
 const { addVideoJob } = require('../services/queue');
 const { v4: uuidv4 } = require('uuid');
 
@@ -72,6 +73,27 @@ router.post('/upload-url', auth, async (req, res) => {
     if (insertErr) return res.status(500).json({ error: insertErr.message });
 
     res.json({ uploadUrl, videoId: video.id, fileKey });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Upload a user-provided soundtrack for an existing draft.
+router.post('/:videoId/music-upload-url', auth, async (req, res) => {
+  try {
+    const { filename, contentType, fileSize } = req.body || {};
+    if (!Number.isFinite(fileSize) || fileSize <= 0 || fileSize > 25 * 1024 * 1024 ||
+        !/^audio\//i.test(contentType || '')) {
+      return res.status(400).json({ error: 'Choose an audio file up to 25MB.' });
+    }
+    const { data: video } = await supabase.from('videos').select('id,status')
+      .eq('id', req.params.videoId).eq('user_id', req.user.id).single();
+    if (!video || !['draft', 'failed'].includes(video.status)) {
+      return res.status(404).json({ error: 'Editable video not found.' });
+    }
+    const fileKey = `music/${req.user.id}/${video.id}/${uuidv4()}-${String(filename || 'audio').replace(/[^a-zA-Z0-9._-]/g, '_')}`;
+    const uploadUrl = await getPresignedUploadUrl(fileKey, contentType);
+    res.json({ uploadUrl, fileKey });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
@@ -164,7 +186,7 @@ router.post('/:videoId/process', auth, usageLimit, async (req, res) => {
     }
 
     // Guard against double-queueing an already active job
-    const activeStatuses = ['queued', 'processing', 'uploading', 'transcribing', 'finding_moments', 'cutting_clips', 'adding_captions'];
+    const activeStatuses = ['queued', 'processing', 'uploading', 'transcribing', 'finding_moments', 'cutting_clips', 'adding_captions', 'finishing'];
     if (activeStatuses.includes(video.status)) {
       return res.status(409).json({ error: 'This video is already being processed' });
     }
@@ -179,20 +201,25 @@ router.post('/:videoId/process', auth, usageLimit, async (req, res) => {
       if (saveErr) return res.status(500).json({ error: saveErr.message });
     }
 
-    // Add to processing queue (settings + youtube URL ride along in job data)
-    await addVideoJob({
-      videoId: video.id,
-      userId: req.user.id,
-      fileKey: video.file_key,
-      youtubeUrl: video.youtube_url || undefined,
-      settings: savedSettings
-    });
-
-    // Update video status
+    // Mark queued before starting the worker so an inline worker cannot be
+    // overwritten by a later status update.
     await supabase
       .from('videos')
       .update({ status: 'queued' })
       .eq('id', videoId);
+
+    try {
+      await addVideoJob({
+        videoId: video.id,
+        userId: req.user.id,
+        fileKey: video.file_key,
+        youtubeUrl: video.youtube_url || undefined,
+        settings: savedSettings
+      });
+    } catch (err) {
+      await supabase.from('videos').update({ status: 'failed', error: err.message }).eq('id', videoId);
+      throw err;
+    }
 
     res.json({ message: 'Video queued for processing', videoId });
   } catch (err) {
@@ -205,7 +232,7 @@ router.get('/:videoId/status', auth, async (req, res) => {
   try {
     const { data: video } = await supabase
       .from('videos')
-      .select('id, status, error, clips_count, original_name, created_at')
+      .select('id, status, error, clips_count, original_name, created_at, settings, youtube_url, file_key')
       .eq('id', req.params.videoId)
       .eq('user_id', req.user.id)
       .single();
@@ -214,7 +241,13 @@ router.get('/:videoId/status', auth, async (req, res) => {
       return res.status(404).json({ error: 'Video not found' });
     }
 
-    res.json(video);
+    const { clipProgress } = require('../services/clipProgress');
+    let sourceUrl = null;
+    if (['draft', 'failed'].includes(video.status) && !video.youtube_url && video.file_key) {
+      try { sourceUrl = await getSignedUrl(video.file_key); } catch {}
+    }
+    const { file_key, ...result } = video;
+    res.json({ ...result, sourceUrl, progress: clipProgress(video.status) });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }

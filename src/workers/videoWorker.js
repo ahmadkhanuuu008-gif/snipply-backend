@@ -11,6 +11,7 @@ const { findViralMoments } = require('../services/gemini');
 const { findViralMomentsGroq } = require('../services/groqMoments');
 const { buildAssFile, burnCaptions } = require('../services/captions');
 const https = require('https');
+const { renderExtras } = require('../services/renderExtras');
 
 const connection = {
   host: process.env.UPSTASH_REDIS_HOST,
@@ -78,6 +79,15 @@ async function processVideoJob(data) {
       await downloadFile(downloadUrl, videoPath);
     }
     console.log(`[worker] downloaded video for job ${videoId}`);
+    let musicPath = null;
+    if (settings.musicEnabled) {
+      const prefix = `music/${userId}/${videoId}/`;
+      if (typeof settings.musicFileKey !== 'string' || !settings.musicFileKey.startsWith(prefix)) {
+        throw new Error('Choose a music file before processing.');
+      }
+      musicPath = path.join(tmpDir, 'music-input');
+      await downloadFile(await getPresignedDownloadUrl(settings.musicFileKey), musicPath);
+    }
 
     // 3. Duration
     let duration = NaN;
@@ -159,7 +169,7 @@ async function processVideoJob(data) {
     }
 
     // 6b. Burn captions (when enabled + we have timing) and upload
-    if (captionsEnabled && transcription) await setStatus('adding_captions');
+    await setStatus(captionsEnabled && transcription ? 'adding_captions' : 'finishing');
     const captionStyle = {
       textColor: settings.textColor,
       highlightColor: settings.highlightColor,
@@ -168,6 +178,7 @@ async function processVideoJob(data) {
       captionOpacity: settings.captionOpacity,
       aspectRatio,
       captionStyle: settings.captionStyle,
+      captionPosition: settings.captionPosition,
     };
 
     const createdClips = [];
@@ -189,6 +200,11 @@ async function processVideoJob(data) {
         }
       }
       if (!captioned) fs.renameSync(rawPath, finalPath);
+      const decorated = path.join(tmpDir, `decorated-${i}.mp4`);
+      if (await renderExtras(finalPath, decorated, settings, moment.end - moment.start, tmpDir, musicPath)) {
+        fs.unlinkSync(finalPath);
+        fs.renameSync(decorated, finalPath);
+      }
       console.log(`[worker] clip ${i + 1}/${moments.length} ready (captions=${captioned})`);
 
       // Upload to Supabase Storage

@@ -202,7 +202,15 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
       dialogues.push(`Dialogue: 0,${fmt(e.start)},${fmt(e.end)},SnipplyBox,,0,0,0,,{\\fad(90,90)}${text}`);
     }
   }
-  const body = dialogues.join('\n');
+  const position = style.captionPosition;
+  const validPosition = position && Number.isFinite(position.x) && Number.isFinite(position.y);
+  const coordinate = (n, size) => Math.round(Math.min(0.95, Math.max(0.05, n)) * size);
+  const placement = validPosition
+    ? `{\\an5\\pos(${coordinate(position.x, playW)},${coordinate(position.y, playH)})}`
+    : '';
+  const body = dialogues.map(line => placement
+    ? line.replace(/^((?:[^,]*,){9})/, (_, prefix) => prefix + placement)
+    : line).join('\n');
 
   fs.writeFileSync(destPath, header + body + '\n', 'utf8');
   return destPath;
