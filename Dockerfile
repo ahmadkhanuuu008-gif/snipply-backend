@@ -11,9 +11,15 @@ WORKDIR /app
 COPY package*.json ./
 RUN npm install --production
 
-# Cache bust: 2026-11-10-v2
+# Cache bust: 2026-11-10-v3 (HF port 7860)
 COPY . .
 
-EXPOSE 3001
+# Hugging Face Spaces runs the container as UID/GID 1000 — own the app dir
+RUN chown -R 1000:1000 /app
+
+# Temporary video processing writes to /tmp (os.tmpdir()), which is world-writable;
+# videoWorker.js creates snipply-<uuid> dirs there and rmSync-cleans them after each job.
+
+EXPOSE 7860
 
 CMD ["node", "src/index.js"]

@@ -1,11 +1,18 @@
 const router = require('express').Router();
 const auth = require('../middleware/auth');
-const usageLimit = require('../middleware/usageLimit');
+const turnstile = require('../middleware/turnstile');
 const supabase = require('../config/supabase');
 const { getPresignedUploadUrl, getSignedUrl, uploadFile } = require('../services/storage');
 const { getYouTubeVideoId, getYouTubeTitle } = require('../services/youtube');
 const { addVideoJob } = require('../services/queue');
+const { claimSlot, refundSlot, getUsage, hashIp, isGuestUser, limitMessage, monthPeriod } = require('../services/usage');
 const { v4: uuidv4 } = require('uuid');
+
+// Everything a clip-start needs to reserve/refund a usage slot
+function claimContext(req) {
+  const isGuest = isGuestUser(req.user);
+  return { userId: req.user.id, isGuest, ipHash: isGuest ? hashIp(req.ip) : null };
+}
 
 // GET /api/videos — list user's videos
 router.get('/', auth, async (req, res) => {
@@ -25,15 +32,11 @@ router.get('/', auth, async (req, res) => {
 // GET /api/videos/usage — monthly usage for banner
 router.get('/usage', auth, async (req, res) => {
   try {
-    const { data: user } = await supabase
-      .from('users')
-      .select('clips_this_month, last_reset')
-      .eq('id', req.user.id)
-      .single();
+    const usage = await getUsage({ userId: req.user.id, isGuest: isGuestUser(req.user) });
     res.json({
-      used: user?.clips_this_month || 0,
-      limit: 10,
-      resets_on: new Date(new Date().getFullYear(), new Date().getMonth() + 1, 1).toISOString(),
+      used: usage.clips_used,
+      limit: usage.clips_limit,
+      resets_on: usage.resets_on,
       plan: 'free'
     });
   } catch (err) {
@@ -41,8 +44,8 @@ router.get('/usage', auth, async (req, res) => {
   }
 });
 
-// GET presigned URL for direct upload
-router.post('/upload-url', auth, async (req, res) => {
+// GET presigned URL for direct upload (Turnstile-protected; drafts aren't charged)
+router.post('/upload-url', auth, turnstile, async (req, res) => {
   try {
     const { filename, contentType, fileSize } = req.body;
 
@@ -77,10 +80,13 @@ router.post('/upload-url', auth, async (req, res) => {
   }
 });
 
-// Process a YouTube URL (auth + 10/month usage limit)
+// Process a YouTube URL (auth + Turnstile + monthly usage limit)
 // Pass { draft: true } to only create the video record (status 'draft') so the
-// user can configure Clip Settings before any processing starts.
-router.post('/youtube', auth, usageLimit, async (req, res) => {
+// user can configure Clip Settings before any processing starts — drafts are
+// NOT charged a slot; the slot is claimed only when processing is requested.
+router.post('/youtube', auth, turnstile, async (req, res) => {
+  const claim = claimContext(req);
+  let claimed = false;
   try {
     const { url, draft } = req.body;
 
@@ -91,6 +97,22 @@ router.post('/youtube', auth, usageLimit, async (req, res) => {
     const videoId = getYouTubeVideoId(url);
     if (!videoId) {
       return res.status(400).json({ error: 'Invalid YouTube URL' });
+    }
+
+    // Non-draft: reserve the slot FIRST (server-side, atomic — parallel
+    // requests can't slip past the limit), before any job is created.
+    if (!draft) {
+      let result;
+      try {
+        result = await claimSlot(claim);
+      } catch (err) {
+        console.error('[usage] claim error:', err.message);
+        return res.status(503).json({ error: 'Could not verify your free allowance — try again in a moment' });
+      }
+      if (!result.ok) {
+        return res.status(429).json({ error: limitMessage(result) });
+      }
+      claimed = true;
     }
 
     const userId = req.user.id;
@@ -113,6 +135,7 @@ router.post('/youtube', auth, usageLimit, async (req, res) => {
       .single();
 
     if (error) {
+      if (claimed) await refundSlot(claim);
       return res.status(500).json({ error: error.message });
     }
 
@@ -122,12 +145,21 @@ router.post('/youtube', auth, usageLimit, async (req, res) => {
     }
 
     // Queue processing (falls back to inline processing if Redis is down)
-    await addVideoJob({
-      videoId: video.id,
-      userId: userId,
-      fileKey: video.file_key,
-      youtubeUrl: url
-    });
+    try {
+      await addVideoJob({
+        videoId: video.id,
+        userId: userId,
+        fileKey: video.file_key,
+        youtubeUrl: url,
+        claim
+      });
+    } catch (queueErr) {
+      // Queue failed → don't charge for a job that will never run
+      claimed = false;
+      await refundSlot(claim);
+      await supabase.from('videos').update({ status: 'failed', error: queueErr.message }).eq('id', video.id);
+      return res.status(500).json({ error: 'Could not queue processing — you were not charged. Try again.' });
+    }
 
     // Update video status
     await supabase
@@ -141,12 +173,18 @@ router.post('/youtube', auth, usageLimit, async (req, res) => {
       title
     });
   } catch (err) {
+    if (claimed) await refundSlot(claim);
     res.status(500).json({ error: err.message });
   }
 });
 
 // Start processing after upload complete (accepts Clip Settings in body)
-router.post('/:videoId/process', auth, usageLimit, async (req, res) => {
+// Slot is claimed here, server-side, at job-request time — after the
+// double-queue guard and via a conditional status update, so parallel
+// requests against the same video can only charge once.
+router.post('/:videoId/process', auth, turnstile, async (req, res) => {
+  const claim = claimContext(req);
+  let claimed = false;
   try {
     const { videoId } = req.params;
     const { settings } = req.body || {};
@@ -179,23 +217,54 @@ router.post('/:videoId/process', auth, usageLimit, async (req, res) => {
       if (saveErr) return res.status(500).json({ error: saveErr.message });
     }
 
-    // Add to processing queue (settings + youtube URL ride along in job data)
-    await addVideoJob({
-      videoId: video.id,
-      userId: req.user.id,
-      fileKey: video.file_key,
-      youtubeUrl: video.youtube_url || undefined,
-      settings: savedSettings
-    });
+    // Reserve a clip slot (atomic — parallel requests can't bypass the limit)
+    let result;
+    try {
+      result = await claimSlot(claim);
+    } catch (err) {
+      console.error('[usage] claim error:', err.message);
+      return res.status(503).json({ error: 'Could not verify your free allowance — try again in a moment' });
+    }
+    if (!result.ok) {
+      return res.status(429).json({ error: limitMessage(result) });
+    }
+    claimed = true;
 
-    // Update video status
-    await supabase
+    // Conditional status flip: only one concurrent request wins; anyone else
+    // gets a 409 and their reservation is refunded.
+    const { data: flipped } = await supabase
       .from('videos')
       .update({ status: 'queued' })
-      .eq('id', videoId);
+      .eq('id', videoId)
+      .in('status', ['draft', 'pending', 'completed', 'failed'])
+      .select('id');
+    if (!flipped || flipped.length === 0) {
+      claimed = false;
+      await refundSlot(claim);
+      return res.status(409).json({ error: 'This video is already being processed' });
+    }
+
+    // Add to processing queue (settings + youtube URL ride along in job data;
+    // claim rides along so a worker failure can refund the slot)
+    try {
+      await addVideoJob({
+        videoId: video.id,
+        userId: req.user.id,
+        fileKey: video.file_key,
+        youtubeUrl: video.youtube_url || undefined,
+        settings: savedSettings,
+        claim
+      });
+    } catch (queueErr) {
+      claimed = false;
+      await refundSlot(claim);
+      await supabase.from('videos').update({ status: video.status }).eq('id', videoId);
+      return res.status(500).json({ error: 'Could not queue processing — you were not charged. Try again.' });
+    }
 
     res.json({ message: 'Video queued for processing', videoId });
   } catch (err) {
+    if (claimed) await refundSlot(claim);
     res.status(500).json({ error: err.message });
   }
 });
@@ -254,17 +323,18 @@ router.get('/:videoId/clips', auth, async (req, res) => {
   }
 });
 
-// Admin: manually trigger monthly reset
+// Admin: manually trigger monthly reset (clears current-period usage counters)
 router.post('/admin/reset-monthly', async (req, res) => {
   const adminKey = req.headers['x-admin-key'];
   if (adminKey !== process.env.ADMIN_SECRET_KEY) {
     return res.status(403).json({ error: 'Forbidden' });
   }
 
+  const month = monthPeriod();
   const { error } = await supabase
-    .from('users')
-    .update({ clips_this_month: 0, last_reset: new Date().toISOString() })
-    .neq('id', '00000000-0000-0000-0000-000000000000');
+    .from('usage')
+    .delete()
+    .or(`period.eq.${month},period.like.${month}-%`);
 
   if (error) return res.status(500).json({ error: error.message });
   res.json({ message: 'Monthly clips reset for all users' });

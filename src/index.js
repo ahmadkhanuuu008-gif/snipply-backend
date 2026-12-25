@@ -2,6 +2,10 @@ const express = require('express');
 const app = express();
 require('dotenv').config();
 
+// Trust only loopback/hop proxies for req.ip (Cloudflare tunnel XFF is
+// trusted; direct-exposed XFF spoofing is not)
+app.set('trust proxy', 'loopback');
+
 const corsMiddleware = require('./middleware/cors');
 const rateLimitMiddleware = require('./middleware/rateLimit');
 
@@ -12,6 +16,7 @@ app.use(rateLimitMiddleware);
 
 // Routes
 app.use('/api/auth', require('./routes/auth'));
+app.use('/api/config', require('./routes/config'));
 app.use('/api/videos', require('./routes/videos'));
 app.use('/api/clips', require('./routes/clips'));
 app.use('/api/stats', require('./routes/stats'));
@@ -44,7 +49,8 @@ app.use((err, req, res, next) => {
   res.status(500).json({ error: 'Internal server error' });
 });
 
-const PORT = process.env.PORT || 3001;
+// Hugging Face Spaces (Docker) requires port 7860; keep 3001 as local fallback
+const PORT = process.env.PORT || 7860;
 app.listen(PORT, () => {
   console.log(`Snipply backend running on port ${PORT}`);
 });

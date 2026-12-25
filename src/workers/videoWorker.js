@@ -214,16 +214,8 @@ async function processVideoJob(data) {
       createdClips.push(clip);
     }
 
-    // 7. Bump monthly counter (+1 per processed video)
-    const { data: userData } = await supabase
-      .from('users')
-      .select('clips_this_month')
-      .eq('id', userId)
-      .single();
-    await supabase
-      .from('users')
-      .update({ clips_this_month: (userData?.clips_this_month || 0) + 1 })
-      .eq('id', userId);
+    // 7. (usage is charged atomically at job-request time in /process and
+    //    refunded on failure — no counter bump here, that would double-charge)
 
     // 8. Delete original upload from storage (uploaded files only)
     if (!data.youtubeUrl && fileKey) {
@@ -244,6 +236,16 @@ async function processVideoJob(data) {
     try {
       await supabase.from('videos').update({ status: 'failed', error: errMsg.slice(0, 20000) }).eq('id', videoId);
     } catch {}
+    // Failed jobs are not charged — return the reserved slot
+    if (data.claim) {
+      try {
+        const { refundSlot } = require('../services/usage');
+        await refundSlot(data.claim);
+        console.log(`[worker] refunded usage slot for ${videoId}`);
+      } catch (refundErr) {
+        console.error(`[worker] refund failed for ${videoId}:`, refundErr.message);
+      }
+    }
     throw err;
   } finally {
     try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch {}
