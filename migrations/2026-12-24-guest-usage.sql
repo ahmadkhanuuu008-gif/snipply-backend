@@ -78,7 +78,7 @@ begin
     end if;
   end if;
 
-  -- 2c. per-user monthly cap (guests 3 / signed-in 10 — passed in from env)
+  -- 2c. per-user monthly cap (guests 30 / signed-in 10 — passed in from env)
   insert into usage (scope, key, period, clips_used)
     values ('user', p_user_id::text, v_period, 0)
     on conflict do nothing;

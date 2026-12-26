@@ -138,8 +138,8 @@ async function main() {
   const usageSvc = require('../src/services/usage');
   {
     const g = usageSvc.limitsFor(true), u = usageSvc.limitsFor(false);
-    const ok = g.userLimit === 3 && u.userLimit === 10 && g.ipLimit === 5 && g.dailyLimit === 20;
-    report(ok ? 'PASS' : 'FAIL', 'env-driven limits (guest 3 / user 10 / ip 5 / daily 20)',
+    const ok = g.userLimit === 30 && u.userLimit === 10 && g.ipLimit === 5 && g.dailyLimit === 20;
+    report(ok ? 'PASS' : 'FAIL', 'env-driven limits (guest 30 / user 10 / ip 5 / daily 20)',
       JSON.stringify({ g, u }));
     const h1 = usageSvc.hashIp('1.2.3.4'), h2 = usageSvc.hashIp('1.2.3.4');
     report(h1 === h2 && /^[0-9a-f]{64}$/.test(h1) && usageSvc.hashIp('1.2.3.5') !== h1
@@ -318,8 +318,8 @@ async function main() {
     if (hasUsageTable) {
       r = await http('GET', '/api/stats', { token: anonData.session.access_token });
       const g = r.json || {};
-      report(r.status === 200 && g.is_guest === true && g.clips_limit === 3
-        ? 'PASS' : 'FAIL', 'guest stats: is_guest true, limit 3', JSON.stringify(g));
+      report(r.status === 200 && g.is_guest === true && g.clips_limit === 30
+        ? 'PASS' : 'FAIL', 'guest stats: is_guest true, limit 30', JSON.stringify(g));
       await admin.from('usage').delete().eq('scope', 'user').eq('key', anonData.user.id);
     } else {
       report('SKIP', 'guest stats (usage table missing)');

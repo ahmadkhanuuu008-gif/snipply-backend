@@ -13,7 +13,7 @@ function intEnv(name, fallback) {
 // All limit numbers come from env vars (requirement: configurable)
 function limitsFor(isGuest) {
   return {
-    userLimit: isGuest ? intEnv('GUEST_MONTHLY_LIMIT', 3) : intEnv('USER_MONTHLY_LIMIT', 10),
+    userLimit: isGuest ? intEnv('GUEST_MONTHLY_LIMIT', 30) : intEnv('USER_MONTHLY_LIMIT', 10),
     ipLimit: isGuest ? intEnv('GUEST_IP_MONTHLY_LIMIT', 5) : 0,
     dailyLimit: isGuest ? intEnv('GUEST_DAILY_LIMIT', 20) : 0,
   };
