@@ -53,7 +53,7 @@ WORKDIR /app
 COPY package*.json ./
 RUN npm install --production
 
-# Cache bust: 2026-12-26-v1 (clip settings pipeline, Noto fonts, MediaPipe)
+# Cache bust: 2026-12-26-v2 (Groq-first AI chain, 93/93 tests, Noto fonts, MediaPipe)
 COPY . .
 
 # Hugging Face Spaces runs the container as UID/GID 1000 — own the app dir
