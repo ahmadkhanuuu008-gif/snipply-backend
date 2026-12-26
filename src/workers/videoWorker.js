@@ -138,17 +138,17 @@ async function processVideoJob(data) {
 
     let moments = [];
     try {
-      const res = await findViralMoments(transcript, duration, settings);
+      const res = await findViralMomentsGroq(transcript, duration, settings);
       moments = res.clips;
-      console.log(`[worker] Gemini moments: ${moments.length}`);
+      console.log(`[worker] Groq moments: ${moments.length}`);
     } catch (err1) {
-      console.log(`[worker] Gemini failed: ${err1.message.slice(0, 140)}`);
+      console.log(`[worker] Groq failed: ${err1.message.slice(0, 140)}`);
       try {
-        const res = await findViralMomentsGroq(transcript, duration);
+        const res = await findViralMoments(transcript, duration, settings);
         moments = res.clips;
-        console.log(`[worker] Groq moments: ${moments.length}`);
+        console.log(`[worker] Gemini moments: ${moments.length}`);
       } catch (err2) {
-        console.log(`[worker] Groq moments failed: ${err2.message.slice(0, 140)} — fallback evenly spaced`);
+        console.log(`[worker] Gemini failed: ${err2.message.slice(0, 140)} — fallback evenly spaced`);
         moments = evenlySpacedClips(duration, fallbackLength, clipCountLimit).map((c, i) => ({
           ...c,
           title: `Highlight ${i + 1}`,

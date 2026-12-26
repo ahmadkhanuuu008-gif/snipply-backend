@@ -83,7 +83,7 @@ function createProgressReporter(supabase, videoId, logger = console) {
       await this.fraction((i + 1) / total);
     },
 
-    get stage() { return lastStage; },
+    get currentStage() { return lastStage; },
     get percent() { return lastPercent; },
   };
 }

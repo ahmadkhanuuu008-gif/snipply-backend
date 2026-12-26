@@ -201,7 +201,7 @@ async function main() {
       'parallel claims: 6 concurrent, limit 3 → exactly 3 allowed', `oks=${oks} errs=${errs.join('; ') || 'none'}`);
 
     const after = await usageSvc.getUsage({ userId: userA.userId, isGuest: false });
-    report(after.clips_used === 3 && after.clips_remaining === 0 ? 'PASS' : 'FAIL',
+    report(after.clips_used === 3 && after.clips_remaining === after.clips_limit - 3 ? 'PASS' : 'FAIL',
       'getUsage reflects claims', JSON.stringify(after));
 
     // Refund 3 → back to 0
@@ -226,6 +226,7 @@ async function main() {
     }
     report(dailyAllowed === 3 ? 'PASS' : 'FAIL', 'daily guest cap = 3 then rejected', `allowed=${dailyAllowed}`);
     await admin.from('usage').delete().eq('scope', 'daily').eq('key', 'guest');
+    await admin.from('usage').delete().eq('scope', 'ip').eq('key', 'local-test-ip');
 
     let ipAllowed = 0;
     let ipReason = '';
@@ -356,10 +357,13 @@ async function main() {
       'user A sees only their own users row', JSON.stringify(rows));
   }
   {
-    const { error } = await userA.client.from('users')
-      .update({ clips_this_month: 999 }).eq('id', userA.userId).select();
-    if (error) report('PASS', 'user cannot edit own usage counter (update rejected)', error.message);
-    else {
+    // RLS with no UPDATE policy returns 0 affected rows (not necessarily an error)
+    const { data: updatedRows, error } = await userA.client.from('users')
+      .update({ clips_this_month: 999 }).eq('id', userA.userId).select('id, clips_this_month');
+    if (error || !updatedRows || updatedRows.length === 0) {
+      report('PASS', 'user cannot edit own usage counter (update rejected)',
+        error ? error.message : 'RLS blocked UPDATE — 0 rows returned');
+    } else {
       report('FAIL', 'user cannot edit own usage counter (update SUCCEEDED — run rls-hardening.sql)');
       await admin.from('users').update({ clips_this_month: 0 }).eq('id', userA.userId);
     }
