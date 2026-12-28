@@ -333,7 +333,7 @@ async function burnCaptions(inputPath, assPath, outputPath) {
     '-i', rel(inputPath),
     '-vf', `ass=filename='${rel(assPath)}'`,
     '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '23',
-    '-c:a', 'copy', '-movflags', '+faststart', '-threads', '2',
+    '-c:a', 'copy', '-movflags', '+faststart', '-threads', '1',
     rel(outputPath),
   ], { cwd: dir, timeout: 10 * 60 * 1000 });
   return outputPath;

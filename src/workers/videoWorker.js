@@ -301,9 +301,10 @@ async function processVideoJob(data) {
         finalPath = withCard;
       }
 
-      // Upload to Supabase Storage
+      // Upload to Supabase Storage — stream from disk (a 1080x1920 clip buffer
+      // is 25-40MB; holding it on the heap is what OOM-kills us at 512MB)
       const clipFileName = `clips/${userId}/${videoId}/clip-${i + 1}-${Date.now()}.mp4`;
-      await uploadFile(clipFileName, fs.readFileSync(finalPath), 'video/mp4');
+      await uploadFile(clipFileName, fs.createReadStream(finalPath), 'video/mp4');
 
       const { data: clip, error: clipErr } = await supabase
         .from('clips')

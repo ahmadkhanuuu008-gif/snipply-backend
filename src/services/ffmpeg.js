@@ -98,8 +98,8 @@ async function makeClip(videoPath, start, end, outputPath, ratio = '9:16', expor
   const out = path.basename(outputPath);
   const base = ['-ss', String(start), '-i', videoPath, '-t', String(duration), '-vf', vf];
   const attempts = [
-    [...base, '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '26', '-c:a', 'aac', '-b:a', '96k', '-movflags', '+faststart', '-threads', '2', out],
-    [...base, '-movflags', '+faststart', '-threads', '2', out],
+    [...base, '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '26', '-c:a', 'aac', '-b:a', '96k', '-movflags', '+faststart', '-threads', '1', out],
+    [...base, '-movflags', '+faststart', '-threads', '1', out],
   ];
   let lastErr = null;
   for (const args of attempts) {
@@ -117,8 +117,8 @@ async function cutSegment(videoPath, start, end, outputPath, opts = {}) {
   const out = path.basename(outputPath);
   const base = ['-ss', String(start), '-i', videoPath, '-t', String(duration)];
   const attempts = [
-    [...base, '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '23', '-c:a', 'aac', '-b:a', '128k', '-movflags', '+faststart', '-threads', '2', out],
-    [...base, '-movflags', '+faststart', '-threads', '2', out],
+    [...base, '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '23', '-c:a', 'aac', '-b:a', '128k', '-movflags', '+faststart', '-threads', '1', out],
+    [...base, '-movflags', '+faststart', '-threads', '1', out],
   ];
   let lastErr = null;
   for (const args of attempts) {

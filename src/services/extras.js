@@ -125,7 +125,7 @@ async function renderFinal({ input, output, settings = {}, assPath = null, music
   args.push(
     '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '23',
     '-c:a', 'aac', '-b:a', '160k',
-    '-movflags', '+faststart', '-threads', '2'
+    '-movflags', '+faststart', '-threads', '1'
   );
   if (musicPath && !audioIn) args.push('-shortest');
   args.push(base);
@@ -171,7 +171,7 @@ async function appendEndCard({ input, endcardPath, kind = 'endcard_image', outpu
     '-map', '[vout]', '-map', '[aout]',
     '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '23',
     '-c:a', 'aac', '-b:a', '160k',
-    '-movflags', '+faststart', '-threads', '2',
+    '-movflags', '+faststart', '-threads', '1',
     base,
   ], { cwd: dir });
 
