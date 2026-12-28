@@ -273,6 +273,9 @@ async function processVideoJob(data) {
 
     const dims = getAspectDimensions(aspectRatio, exportSize);
     const createdClips = [];
+    // Reclaim heap high-water from earlier stages before the memory-heaviest
+    // part (per-clip final render) — container limit is 512MB total.
+    if (global.gc) { try { global.gc(); } catch {} }
     for (let i = 0; i < moments.length; i++) {
       const moment = moments[i];
       let finalPath = path.join(tmpDir, `final-${i}.mp4`);
@@ -360,6 +363,8 @@ async function processVideoJob(data) {
     throw err;
   } finally {
     try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch {}
+    // Return freed heap pages to the OS so the next job starts from a low baseline
+    if (global.gc) { try { global.gc(); } catch {} }
   }
 }
 
