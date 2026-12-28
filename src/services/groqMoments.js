@@ -3,11 +3,20 @@ const Groq = require('groq-sdk');
 
 const groq = new Groq({ apiKey: process.env.GROQ_API_KEY });
 
-async function findViralMomentsGroq(transcript, duration) {
+async function findViralMomentsGroq(transcript, duration, settings = {}) {
   const model = process.env.GROQ_MOMENTS_MODEL || 'llama-3.3-70b-versatile';
+  const contentFocus = String(settings.contentFocus || '').trim();
+  const clipCount = /^\d+$/.test(String(settings.clipCount || '')) ? Number(settings.clipCount) : 5;
+  const clipLength = String(settings.clipLength || 'auto');
+  const focusLine = contentFocus
+    ? `\nUSER'S CONTENT FOCUS (prioritize moments matching this): ${contentFocus.slice(0, 500)}`
+    : '';
+  const lengthLine = clipLength !== 'auto'
+    ? `\nEach clip must be exactly ${clipLength} seconds long.`
+    : '';
   const prompt = `
 You are an expert short-form video editor. From this transcript of a ${Math.round(duration)}s video,
-pick the 3-5 most engaging, viral-worthy moments (20-90 seconds each).
+pick the ${clipCount} most engaging, viral-worthy moments (20-90 seconds each).${focusLine}${lengthLine}
 
 TRANSCRIPT (may be empty):
 ${(transcript || '(no transcript available)').slice(0, 12000)}
@@ -19,7 +28,7 @@ Rules:
 - 0 <= start < end <= ${duration}
 - each clip 20-90s long (if video is shorter, clip can be the whole video)
 - score: 0-100
-- max 5 clips
+- max ${clipCount} clips${contentFocus ? '\n- strongly prioritize moments that match the content focus above' : ''}
 `;
 
   const completion = await groq.chat.completions.create({
@@ -47,7 +56,7 @@ Rules:
     .filter((c) => c.end > c.start);
 
   if (clips.length === 0) throw new Error('No clips from Groq moments');
-  return { clips: clips.slice(0, 5) };
+  return { clips: clips.slice(0, clipCount) };
 }
 
 module.exports = { findViralMomentsGroq };

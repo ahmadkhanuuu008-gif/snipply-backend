@@ -27,6 +27,19 @@ const ACTIVE_STATUSES = ['queued', 'processing', 'uploading', 'transcribing', 'f
 
 const LENGTH_SECONDS = { '30': 30, '60': 60, '90': 90 };
 
+// Map internal errors to user-friendly messages
+function friendlyError(err) {
+  const msg = (err && err.message) || String(err);
+  if (/FFmpeg failed/i.test(msg)) return 'Video processing failed. The file may be corrupted or use an unsupported format. Please try a different video.';
+  if (/No clips from Groq moments|No clips from Gemini/i.test(msg)) return 'Could not find any good moments in this video. Try a longer video or adjust your content focus.';
+  if (/Transcription failed|whisper/i.test(msg)) return 'Could not transcribe the audio. The video may have no speech or unsupported audio.';
+  if (/Download failed|downloadYouTube/i.test(msg)) return 'Could not download the video. Please check the link and try again.';
+  if (/Music download|music/i.test(msg) && /fail|error/i.test(msg)) return 'Could not download the music file. Please check the link.';
+  if (/Upload failed|upload/i.test(msg)) return 'Upload failed. Please check your connection and try again.';
+  if (/rate limit|429/i.test(msg)) return 'Too many requests. Please wait a moment and try again.';
+  return msg.slice(0, 2000);
+}
+
 // ── Core pipeline (shared by BullMQ worker and inline fallback) ───────────────
 async function processVideoJob(data) {
   const { videoId, userId, fileKey } = data;
@@ -121,7 +134,7 @@ async function processVideoJob(data) {
     } catch (err1) {
       console.log(`[worker] Gemini failed: ${err1.message.slice(0, 140)}`);
       try {
-        const res = await findViralMomentsGroq(transcript, duration);
+        const res = await findViralMomentsGroq(transcript, duration, settings);
         moments = res.clips;
         console.log(`[worker] Groq moments: ${moments.length}`);
       } catch (err2) {
@@ -134,7 +147,7 @@ async function processVideoJob(data) {
       }
     }
 
-    // Normalize: clamp, sort, de-overlap, cap at clip count, min length 5s
+    // Normalize: clamp, sort, de-overlap, enforce chosen clip count + length
     moments = moments
       .map((m) => ({
         ...m,
@@ -149,7 +162,27 @@ async function processVideoJob(data) {
       if (last && m.start < last.end) continue; // overlapping → skip
       deduped.push(m);
     }
-    moments = deduped.slice(0, clipCountLimit);
+    moments = deduped;
+    // Enforce exact clip length if chosen (not auto)
+    if (settings.clipLength && settings.clipLength !== 'auto') {
+      const L = LENGTH_SECONDS[String(settings.clipLength)] || fallbackLength;
+      moments = moments
+        .map((m) => ({ ...m, end: Math.min(duration, m.start + L) }))
+        .filter((m) => m.end - m.start >= 5);
+    }
+    // Enforce exact clip count if chosen (not auto) — pad with evenly spaced if needed
+    if (/^\d+$/.test(String(settings.clipCount || ''))) {
+      const target = Number(settings.clipCount);
+      if (moments.length > target) moments = moments.slice(0, target);
+      else if (moments.length < target) {
+        const extra = evenlySpacedClips(duration, fallbackLength, target - moments.length);
+        for (const e of extra) {
+          const overlaps = moments.some((m) => e.start < m.end && e.end > m.start);
+          if (!overlaps) moments.push({ ...e, title: `Highlight ${moments.length + 1}`, score: 70 });
+        }
+        moments.sort((a, b) => a.start - b.start);
+      }
+    }
     if (moments.length === 0) {
       moments = [{ start: 0, end: Math.min(duration, fallbackLength), title: 'Highlight 1', score: 70 }];
     }
@@ -182,6 +215,9 @@ async function processVideoJob(data) {
     };
 
     const createdClips = [];
+    // Reclaim heap high-water from earlier stages before the memory-heaviest
+    // part (per-clip final render) — container limit is 512MB total.
+    if (global.gc) { try { global.gc(); } catch {} }
     for (let i = 0; i < moments.length; i++) {
       const moment = moments[i];
       const rawPath = rawClips[i];
@@ -207,9 +243,10 @@ async function processVideoJob(data) {
       }
       console.log(`[worker] clip ${i + 1}/${moments.length} ready (captions=${captioned})`);
 
-      // Upload to Supabase Storage
+      // Upload to Supabase Storage — stream from disk (a 1080x1920 clip buffer
+      // is 25-40MB; holding it on the heap is what OOM-kills us at 512MB)
       const clipFileName = `clips/${userId}/${videoId}/clip-${i + 1}-${Date.now()}.mp4`;
-      await uploadFile(clipFileName, fs.readFileSync(finalPath), 'video/mp4');
+      await uploadFile(clipFileName, fs.createReadStream(finalPath), 'video/mp4');
 
       const { data: clip, error: clipErr } = await supabase
         .from('clips')
@@ -255,7 +292,7 @@ async function processVideoJob(data) {
     console.log(`[worker] job ${videoId} done — ${createdClips.length} clips`);
     return { success: true, clipsCreated: createdClips.length };
   } catch (err) {
-    const errMsg = err.message || String(err);
+    const errMsg = friendlyError(err);
     console.error(`[worker] job ${videoId} FAILED:`, errMsg);
     try {
       await supabase.from('videos').update({ status: 'failed', error: errMsg.slice(0, 20000) }).eq('id', videoId);
@@ -263,6 +300,8 @@ async function processVideoJob(data) {
     throw err;
   } finally {
     try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch {}
+    // Return freed heap pages to the OS so the next job starts from a low baseline
+    if (global.gc) { try { global.gc(); } catch {} }
   }
 }
 

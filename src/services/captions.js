@@ -220,7 +220,7 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 async function burnCaptions(inputPath, assPath, outputPath) {
   await execAsync(
     // eslint-disable-next-line max-len
-    `ffmpeg -i "${inputPath}" -vf "ass=${assPath}" -c:v libx264 -preset veryfast -crf 23 -c:a copy -movflags +faststart "${outputPath}" -y`,
+    `ffmpeg -i "${inputPath}" -vf "ass=${assPath}" -c:v libx264 -preset veryfast -crf 23 -c:a copy -movflags +faststart -threads 1 "${outputPath}" -y`,
     { timeout: 10 * 60 * 1000 }
   );
   return outputPath;

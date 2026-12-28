@@ -4,21 +4,51 @@ const fs = require('fs');
 const path = require('path');
 const run = promisify(execFile);
 
+async function getVideoHeight(filePath) {
+  try {
+    const { stdout } = await run('ffprobe', ['-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=height', '-of', 'csv=p=0', filePath]);
+    const h = parseInt(stdout.trim(), 10);
+    return Number.isFinite(h) && h > 0 ? h : 1080;
+  } catch {
+    return 1080;
+  }
+}
+
 // Apply the optional studio settings to the finished, captioned clip.
 async function renderExtras(input, output, settings, duration, tempDir, musicPath) {
   const filters = [];
   const look = {
     mono: 'hue=s=0',
-    contrast: 'eq=contrast=1.12:saturation=1.08',
-    soft: 'eq=contrast=0.94:saturation=0.9',
+    contrast: 'eq=contrast=1.15:saturation=1.1',
+    soft: 'eq=contrast=0.92:saturation=0.85:brightness=1.05',
+    warm: "curves=r='0/0.05 0.5/0.55 1/1':b='0/0 0.5/0.45 1/0.95'",
+    cool: 'colorbalance=rs=-0.05:bs=0.08',
+    vivid: 'eq=saturation=1.5:contrast=1.1',
+    vintage: "curves=r='0/0.1 0.5/0.55 1/0.95':g='0/0.05 0.5/0.5 1/0.92':b='0/0.12 0.5/0.48 1/0.88'",
   }[settings.lookPreset];
   if (look) filters.push(look);
+  const videoHeight = await getVideoHeight(input);
   const textFile = (name, value) => {
     const file = path.join(tempDir, name);
     fs.writeFileSync(file, String(value).replace(/[\r\n]+/g, ' ').slice(0, 80), 'utf8');
     // FFmpeg filter paths need escaping even though arguments are passed separately.
     return file.replace(/\\/g, '/').replace(/:/g, '\\:').replace(/'/g, "'\\''");
   };
+  // Handle overlay (@handle) with position, opacity, size, shadow
+  const handle = String(settings.handleText || '').trim();
+  if (handle) {
+    const file = textFile('handle.txt', handle);
+    const hx = Number(settings.handlePosition?.x ?? 0.5);
+    const hy = Number(settings.handlePosition?.y ?? 0.12);
+    const hOpacity = Math.max(0, Math.min(100, Number(settings.handleOpacity ?? 100))) / 100;
+    const hSize = Math.max(10, Math.min(60, Number(settings.handleSize ?? 30)));
+    const hShadow = Math.max(0, Math.min(100, Number(settings.handleShadow ?? 0))) / 100;
+    const fontsize = Math.max(10, Math.round(hSize * (videoHeight / 1080)));
+    const shadowColor = hShadow > 0 ? `black@${hShadow.toFixed(2)}` : 'black@0';
+    const shadowX = hShadow > 0 ? 2 : 0;
+    const shadowY = hShadow > 0 ? 2 : 0;
+    filters.push(`drawtext=font='DejaVu Sans':textfile='${file}':expansion=none:fontcolor=white@${hOpacity.toFixed(2)}:fontsize=${fontsize}:shadowcolor=${shadowColor}:shadowx=${shadowX}:shadowy=${shadowY}:x=(w*${hx})-text_w/2:y=(h*${hy})-text_h/2`);
+  }
   const signature = String(settings.signatureText || '').trim();
   if (signature) {
     const file = textFile('signature.txt', signature);
@@ -48,7 +78,7 @@ async function renderExtras(input, output, settings, duration, tempDir, musicPat
     args.push('-map', '0:a?');
   }
   args.push('-t', String(duration), '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '23',
-    '-c:a', 'aac', '-b:a', '128k', '-movflags', '+faststart', output);
+    '-c:a', 'aac', '-b:a', '128k', '-movflags', '+faststart', '-threads', '1', output);
   await run('ffmpeg', args, { timeout: 10 * 60 * 1000, maxBuffer: 8 * 1024 * 1024 });
   return true;
 }

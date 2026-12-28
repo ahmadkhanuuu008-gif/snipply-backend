@@ -4,9 +4,9 @@
   "description": "Snipply backend",
   "main": "src/index.js",
   "scripts": {
-    "start": "node src/index.js",
+    "start": "node --expose-gc src/index.js",
     "dev": "nodemon src/index.js",
-    "worker": "node src/workers/videoWorker.js"
+    "worker": "node --expose-gc src/workers/videoWorker.js"
   },
   "dependencies": {
     "@google/generative-ai": "^0.21.0",

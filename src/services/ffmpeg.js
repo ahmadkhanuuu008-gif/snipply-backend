@@ -56,11 +56,11 @@ async function makeClip(videoPath, start, end, outputPath, ratio = '9:16', expor
   const cmdWithCodecs =
     `ffmpeg -ss ${start} -i "${videoPath}" -t ${duration} ` +
     `-vf "${vf}" ` +
-    `-c:v libx264 -preset ultrafast -crf 26 -c:a aac -b:a 96k -movflags +faststart -threads 2 "${outputPath}" -y`;
+    `-c:v libx264 -preset ultrafast -crf 26 -c:a aac -b:a 96k -movflags +faststart -threads 1 "${outputPath}" -y`;
   const cmdNoCodecs =
     `ffmpeg -ss ${start} -i "${videoPath}" -t ${duration} ` +
     `-vf "${vf}" ` +
-    `-movflags +faststart -threads 2 "${outputPath}" -y`;
+    `-movflags +faststart -threads 1 "${outputPath}" -y`;
 
   try {
     await execAsync(cmdWithCodecs, OPTS);
