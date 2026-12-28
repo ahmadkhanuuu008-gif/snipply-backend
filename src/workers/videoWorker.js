@@ -170,17 +170,13 @@ async function processVideoJob(data) {
         .map((m) => ({ ...m, end: Math.min(duration, m.start + L) }))
         .filter((m) => m.end - m.start >= 5);
     }
-    // Enforce exact clip count if chosen (not auto) — pad with evenly spaced if needed
+    // Enforce exact clip count if chosen (not auto)
     if (/^\d+$/.test(String(settings.clipCount || ''))) {
       const target = Number(settings.clipCount);
       if (moments.length > target) moments = moments.slice(0, target);
       else if (moments.length < target) {
-        const extra = evenlySpacedClips(duration, fallbackLength, target - moments.length);
-        for (const e of extra) {
-          const overlaps = moments.some((m) => e.start < m.end && e.end > m.start);
-          if (!overlaps) moments.push({ ...e, title: `Highlight ${moments.length + 1}`, score: 70 });
-        }
-        moments.sort((a, b) => a.start - b.start);
+        // Strict count: fall back to evenly spaced clips to reach the target
+        moments = evenlySpacedClips(duration, fallbackLength, target);
       }
     }
     if (moments.length === 0) {
