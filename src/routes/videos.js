@@ -1,20 +1,17 @@
 const router = require('express').Router();
 const auth = require('../middleware/auth');
-const turnstile = require('../middleware/turnstile');
+const usageLimit = require('../middleware/usageLimit');
 const supabase = require('../config/supabase');
 const { getPresignedUploadUrl, getSignedUrl, uploadFile } = require('../services/storage');
-const { getYouTubeVideoId, getYouTubeTitle } = require('../services/youtube');
+const { getYouTubeVideoId } = require('../services/youtube');
+const { getYouTubeTitle } = require('../services/videoTitle');
 const { addVideoJob } = require('../services/queue');
-const { claimSlot, refundSlot, getUsage, hashIp, isGuestUser, limitMessage, monthPeriod } = require('../services/usage');
-const { validateSettings } = require('../services/settingsSchema');
-const { validateVideoMeta } = require('../services/uploadValidation');
 const { v4: uuidv4 } = require('uuid');
-
-// Everything a clip-start needs to reserve/refund a usage slot
-function claimContext(req) {
-  const isGuest = isGuestUser(req.user);
-  return { userId: req.user.id, isGuest, ipHash: isGuest ? hashIp(req.ip) : null };
-}
+const multer = require('multer');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const upload = multer({ dest: path.join(os.tmpdir(), 'snipply-uploads') });
 
 // GET /api/videos — list user's videos
 router.get('/', auth, async (req, res) => {
@@ -34,11 +31,15 @@ router.get('/', auth, async (req, res) => {
 // GET /api/videos/usage — monthly usage for banner
 router.get('/usage', auth, async (req, res) => {
   try {
-    const usage = await getUsage({ userId: req.user.id, isGuest: isGuestUser(req.user) });
+    const { data: user } = await supabase
+      .from('users')
+      .select('clips_this_month, last_reset')
+      .eq('id', req.user.id)
+      .single();
     res.json({
-      used: usage.clips_used,
-      limit: usage.clips_limit,
-      resets_on: usage.resets_on,
+      used: user?.clips_this_month || 0,
+      limit: 10,
+      resets_on: new Date(new Date().getFullYear(), new Date().getMonth() + 1, 1).toISOString(),
       plan: 'free'
     });
   } catch (err) {
@@ -46,14 +47,18 @@ router.get('/usage', auth, async (req, res) => {
   }
 });
 
-// GET presigned URL for direct upload (Turnstile-protected; drafts aren't charged)
-router.post('/upload-url', auth, turnstile, async (req, res) => {
+// GET presigned URL for direct upload
+router.post('/upload-url', auth, async (req, res) => {
   try {
     const { filename, contentType, fileSize } = req.body;
 
-    // Extension/MIME allowlist + 400MB cap (bytes are re-sniffed in the worker)
-    const meta = validateVideoMeta({ filename, contentType, fileSize });
-    if (!meta.ok) return res.status(400).json({ error: meta.error });
+    // Free tier upload cap: 400MB (processing runs on free infrastructure)
+    const maxSize = 400 * 1024 * 1024;
+    if (fileSize > maxSize) {
+      return res.status(400).json({
+        error: 'File too large. Free uploads up to 400MB — use a YouTube link for longer videos.'
+      });
+    }
 
     const fileKey = `uploads/${req.user.id}/${uuidv4()}-${(filename || 'video.mp4').replace(/[^a-zA-Z0-9._-]/g, '_')}`;
     const uploadUrl = await getPresignedUploadUrl(fileKey, contentType || 'video/mp4');
@@ -78,13 +83,110 @@ router.post('/upload-url', auth, turnstile, async (req, res) => {
   }
 });
 
-// Process a YouTube URL (auth + Turnstile + monthly usage limit)
+// Upload a user-provided soundtrack for an existing draft.
+router.post('/:videoId/music-upload-url', auth, async (req, res) => {
+  try {
+    const { filename, contentType, fileSize } = req.body || {};
+    if (!Number.isFinite(fileSize) || fileSize <= 0 || fileSize > 25 * 1024 * 1024 ||
+        !/^audio\//i.test(contentType || '')) {
+      return res.status(400).json({ error: 'Choose an audio file up to 25MB.' });
+    }
+    const { data: video } = await supabase.from('videos').select('id,status')
+      .eq('id', req.params.videoId).eq('user_id', req.user.id).single();
+    if (!video || !['draft', 'failed'].includes(video.status)) {
+      return res.status(404).json({ error: 'Editable video not found.' });
+    }
+    const fileKey = `music/${req.user.id}/${video.id}/${uuidv4()}-${String(filename || 'audio').replace(/[^a-zA-Z0-9._-]/g, '_')}`;
+    const uploadUrl = await getPresignedUploadUrl(fileKey, contentType);
+    res.json({ uploadUrl, fileKey });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Download music from a URL and upload to storage for an existing draft.
+router.post('/:videoId/music-from-url', auth, async (req, res) => {
+  try {
+    const { url } = req.body || {};
+    if (!url || typeof url !== 'string' || !/^https?:\/\//i.test(url)) {
+      return res.status(400).json({ error: 'Provide a valid audio URL.' });
+    }
+    const { data: video } = await supabase.from('videos').select('id,status')
+      .eq('id', req.params.videoId).eq('user_id', req.user.id).single();
+    if (!video || !['draft', 'failed'].includes(video.status)) {
+      return res.status(404).json({ error: 'Editable video not found.' });
+    }
+    // Download with size limit (25MB)
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 30000); // 30s timeout
+    const resp = await fetch(url, { signal: controller.signal });
+    clearTimeout(timer);
+    if (!resp.ok) throw new Error(`Download failed (HTTP ${resp.status})`);
+    const contentType = resp.headers.get('content-type') || '';
+    if (!contentType.startsWith('audio/') && !contentType.includes('mpeg') && !contentType.includes('wav')) {
+      // Still allow if extension suggests audio
+      const ext = url.split('?')[0].split('.').pop()?.toLowerCase();
+      if (!['mp3','wav','m4a','aac','ogg','flac'].includes(ext)) {
+        return res.status(400).json({ error: 'URL does not point to an audio file.' });
+      }
+    }
+    const arrayBuffer = await resp.arrayBuffer();
+    if (arrayBuffer.byteLength > 25 * 1024 * 1024) {
+      return res.status(400).json({ error: 'Music file is too large (max 25MB).' });
+    }
+    const buffer = Buffer.from(arrayBuffer);
+    const ext = url.split('?')[0].split('.').pop()?.toLowerCase() || 'mp3';
+    const fileKey = `music/${req.user.id}/${video.id}/${uuidv4()}-download.${ext}`;
+    await uploadFile(fileKey, buffer, contentType || 'audio/mpeg');
+    res.json({ fileKey });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Stream a video file directly to storage (for files >50MB where signed URLs fail).
+// Requires an existing draft video (created via /upload-url).
+router.post('/:videoId/upload', auth, upload.single('file'), async (req, res) => {
+  try {
+    if (!req.file) return res.status(400).json({ error: 'No file provided' });
+    const { data: video, error: vErr } = await supabase.from('videos').select('id,file_key,status')
+      .eq('id', req.params.videoId).eq('user_id', req.user.id).single();
+    if (vErr || !video || !['draft', 'failed'].includes(video.status)) {
+      fs.unlinkSync(req.file.path);
+      return res.status(404).json({ error: 'Editable video not found' });
+    }
+    const fileKey = video.file_key || `uploads/${req.user.id}/${uuidv4()}-${(req.file.originalname || 'video.mp4').replace(/[^a-zA-Z0-9._-]/g, '_')}`;
+    // Get a signed upload URL and stream the file to it (avoids loading into memory)
+    const uploadUrl = await getPresignedUploadUrl(fileKey, req.file.mimetype || 'video/mp4');
+    const stream = fs.createReadStream(req.file.path);
+    const resp = await fetch(uploadUrl, {
+      method: 'PUT',
+      headers: {
+        'Content-Type': req.file.mimetype || 'video/mp4',
+        'x-upsert': 'true',
+      },
+      body: stream,
+    });
+    if (!resp.ok) {
+      const errText = await resp.text().catch(() => '');
+      throw new Error(`Storage upload failed (HTTP ${resp.status}): ${errText.slice(0, 200)}`);
+    }
+    stream.destroy();
+    fs.unlinkSync(req.file.path);
+    if (!video.file_key) {
+      await supabase.from('videos').update({ file_key: fileKey }).eq('id', video.id);
+    }
+    res.json({ fileKey });
+  } catch (err) {
+    if (req.file) { try { fs.unlinkSync(req.file.path); } catch {} }
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Process a YouTube URL (auth + 10/month usage limit)
 // Pass { draft: true } to only create the video record (status 'draft') so the
-// user can configure Clip Settings before any processing starts — drafts are
-// NOT charged a slot; the slot is claimed only when processing is requested.
-router.post('/youtube', auth, turnstile, async (req, res) => {
-  const claim = claimContext(req);
-  let claimed = false;
+// user can configure Clip Settings before any processing starts.
+router.post('/youtube', auth, usageLimit, async (req, res) => {
   try {
     const { url, draft } = req.body;
 
@@ -95,22 +197,6 @@ router.post('/youtube', auth, turnstile, async (req, res) => {
     const videoId = getYouTubeVideoId(url);
     if (!videoId) {
       return res.status(400).json({ error: 'Invalid YouTube URL' });
-    }
-
-    // Non-draft: reserve the slot FIRST (server-side, atomic — parallel
-    // requests can't slip past the limit), before any job is created.
-    if (!draft) {
-      let result;
-      try {
-        result = await claimSlot(claim);
-      } catch (err) {
-        console.error('[usage] claim error:', err.message);
-        return res.status(503).json({ error: 'Could not verify your free allowance — try again in a moment' });
-      }
-      if (!result.ok) {
-        return res.status(429).json({ error: limitMessage(result) });
-      }
-      claimed = true;
     }
 
     const userId = req.user.id;
@@ -133,7 +219,6 @@ router.post('/youtube', auth, turnstile, async (req, res) => {
       .single();
 
     if (error) {
-      if (claimed) await refundSlot(claim);
       return res.status(500).json({ error: error.message });
     }
 
@@ -143,21 +228,12 @@ router.post('/youtube', auth, turnstile, async (req, res) => {
     }
 
     // Queue processing (falls back to inline processing if Redis is down)
-    try {
-      await addVideoJob({
-        videoId: video.id,
-        userId: userId,
-        fileKey: video.file_key,
-        youtubeUrl: url,
-        claim
-      });
-    } catch (queueErr) {
-      // Queue failed → don't charge for a job that will never run
-      claimed = false;
-      await refundSlot(claim);
-      await supabase.from('videos').update({ status: 'failed', error: queueErr.message }).eq('id', video.id);
-      return res.status(500).json({ error: 'Could not queue processing — you were not charged. Try again.' });
-    }
+    await addVideoJob({
+      videoId: video.id,
+      userId: userId,
+      fileKey: video.file_key,
+      youtubeUrl: url
+    });
 
     // Update video status
     await supabase
@@ -171,118 +247,66 @@ router.post('/youtube', auth, turnstile, async (req, res) => {
       title
     });
   } catch (err) {
-    if (claimed) await refundSlot(claim);
     res.status(500).json({ error: err.message });
   }
 });
 
 // Start processing after upload complete (accepts Clip Settings in body)
-// Slot is claimed here, server-side, at job-request time — after the
-// double-queue guard and via a conditional status update, so parallel
-// requests against the same video can only charge once.
-router.post('/:videoId/process', auth, turnstile, async (req, res) => {
-  const claim = claimContext(req);
-  let claimed = false;
+router.post('/:videoId/process', auth, usageLimit, async (req, res) => {
   try {
     const { videoId } = req.params;
-    const { settings, saveBrandKit } = req.body || {};
+    const { settings } = req.body || {};
 
     // Verify video belongs to user
-    const { data: video, error: videoErr } = await supabase
+    const { data: video } = await supabase
       .from('videos')
       .select('*')
       .eq('id', videoId)
       .eq('user_id', req.user.id)
       .single();
 
-    if (videoErr && videoErr.code === 'PGRST116') {
+    if (!video) {
       return res.status(404).json({ error: 'Video not found' });
-    }
-    if (videoErr) {
-      console.error('[process] lookup failed:', videoErr.message);
-      return res.status(500).json({ error: `Video lookup failed: ${videoErr.message}` });
     }
 
     // Guard against double-queueing an already active job
-    const activeStatuses = ['queued', 'processing', 'uploading', 'transcribing', 'finding_moments', 'cutting_clips', 'reframing', 'adding_captions', 'applying_look'];
+    const activeStatuses = ['queued', 'processing', 'uploading', 'transcribing', 'finding_moments', 'cutting_clips', 'adding_captions', 'finishing'];
     if (activeStatuses.includes(video.status)) {
       return res.status(409).json({ error: 'This video is already being processed' });
     }
 
-    // Validate + normalize Clip Settings — the worker only ever sees settings
-    // that passed the schema, so output matches what the user chose.
-    const incoming = settings && typeof settings === 'object' && !Array.isArray(settings)
-      ? { ...(video.settings || {}), ...settings }
-      : (video.settings || {});
-    const validated = validateSettings(incoming);
-    if (!validated.ok) {
-      return res.status(400).json({ error: 'Invalid clip settings', details: validated.errors });
-    }
-    const savedSettings = validated.settings;
-    const { error: saveErr } = await supabase
-      .from('videos')
-      .update({ settings: savedSettings })
-      .eq('id', videoId);
-    if (saveErr) return res.status(500).json({ error: saveErr.message });
-
-    // Optionally persist this look as the account's brand kit
-    if (saveBrandKit) {
-      try {
-        const { saveBrandKitFor } = require('../services/brandKit');
-        await saveBrandKitFor(req.user.id, savedSettings);
-      } catch (err) {
-        console.log(`[brandKit] save failed: ${err.message}`);
-      }
+    // Persist Clip Settings on the video record (jsonb column)
+    const savedSettings = settings && typeof settings === 'object' ? settings : (video.settings || {});
+    if (settings && typeof settings === 'object') {
+      const { error: saveErr } = await supabase
+        .from('videos')
+        .update({ settings: savedSettings })
+        .eq('id', videoId);
+      if (saveErr) return res.status(500).json({ error: saveErr.message });
     }
 
-    // Reserve a clip slot (atomic — parallel requests can't bypass the limit)
-    let result;
-    try {
-      result = await claimSlot(claim);
-    } catch (err) {
-      console.error('[usage] claim error:', err.message);
-      return res.status(503).json({ error: 'Could not verify your free allowance — try again in a moment' });
-    }
-    if (!result.ok) {
-      return res.status(429).json({ error: limitMessage(result) });
-    }
-    claimed = true;
-
-    // Conditional status flip: only one concurrent request wins; anyone else
-    // gets a 409 and their reservation is refunded.
-    const { data: flipped } = await supabase
+    // Mark queued before starting the worker so an inline worker cannot be
+    // overwritten by a later status update.
+    await supabase
       .from('videos')
       .update({ status: 'queued' })
-      .eq('id', videoId)
-      .in('status', ['draft', 'pending', 'completed', 'failed'])
-      .select('id');
-    if (!flipped || flipped.length === 0) {
-      claimed = false;
-      await refundSlot(claim);
-      return res.status(409).json({ error: 'This video is already being processed' });
-    }
+      .eq('id', videoId);
 
-    // Add to processing queue (settings + youtube URL ride along in job data;
-    // claim rides along so a worker failure can refund the slot)
     try {
       await addVideoJob({
         videoId: video.id,
         userId: req.user.id,
         fileKey: video.file_key,
         youtubeUrl: video.youtube_url || undefined,
-        settings: savedSettings,
-        claim
+        settings: savedSettings
       });
-    } catch (queueErr) {
-      claimed = false;
-      await refundSlot(claim);
-      await supabase.from('videos').update({ status: video.status }).eq('id', videoId);
-      return res.status(500).json({ error: 'Could not queue processing — you were not charged. Try again.' });
+    } catch (err) {
+      await supabase.from('videos').update({ status: 'failed', error: err.message }).eq('id', videoId);
+      throw err;
     }
 
     res.json({ message: 'Video queued for processing', videoId });
   } catch (err) {
-    if (claimed) await refundSlot(claim);
     res.status(500).json({ error: err.message });
   }
 });
@@ -290,25 +314,24 @@ router.post('/:videoId/process', auth, turnstile, async (req, res) => {
 // Get video status
 router.get('/:videoId/status', auth, async (req, res) => {
   try {
-    const { data: video, error } = await supabase
+    const { data: video } = await supabase
       .from('videos')
-      .select('id, status, progress, error, clips_count, original_name, created_at')
+      .select('id, status, error, clips_count, original_name, created_at, settings, youtube_url, file_key')
       .eq('id', req.params.videoId)
       .eq('user_id', req.user.id)
       .single();
 
-    // PGRST116 = zero (or multiple) rows — genuinely not this user's video.
-    // Any other error (e.g. a missing column) must surface as a 500, never
-    // silently masquerade as "not found".
-    if (error && error.code === 'PGRST116') {
+    if (!video) {
       return res.status(404).json({ error: 'Video not found' });
     }
-    if (error) {
-      console.error('[status] lookup failed:', error.message);
-      return res.status(500).json({ error: `Status lookup failed: ${error.message}` });
-    }
 
-    res.json(video);
+    const { clipProgress } = require('../services/clipProgress');
+    let sourceUrl = null;
+    if (['draft', 'failed'].includes(video.status) && !video.youtube_url && video.file_key) {
+      try { sourceUrl = await getSignedUrl(video.file_key); } catch {}
+    }
+    const { file_key, ...result } = video;
+    res.json({ ...result, sourceUrl, progress: clipProgress(video.status) });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
@@ -317,18 +340,14 @@ router.get('/:videoId/status', auth, async (req, res) => {
 // GET clips for a video (with signed playback/download URLs)
 router.get('/:videoId/clips', auth, async (req, res) => {
   try {
-    const { data: video, error: videoErr } = await supabase
+    const { data: video } = await supabase
       .from('videos')
       .select('id, user_id')
       .eq('id', req.params.videoId)
       .eq('user_id', req.user.id)
       .single();
 
-    if (videoErr && videoErr.code === 'PGRST116') return res.status(404).json({ error: 'Video not found' });
-    if (videoErr) {
-      console.error('[clips] lookup failed:', videoErr.message);
-      return res.status(500).json({ error: `Video lookup failed: ${videoErr.message}` });
-    }
+    if (!video) return res.status(404).json({ error: 'Video not found' });
 
     const { data: clips } = await supabase
       .from('clips')
@@ -352,18 +371,17 @@ router.get('/:videoId/clips', auth, async (req, res) => {
   }
 });
 
-// Admin: manually trigger monthly reset (clears current-period usage counters)
+// Admin: manually trigger monthly reset
 router.post('/admin/reset-monthly', async (req, res) => {
   const adminKey = req.headers['x-admin-key'];
   if (adminKey !== process.env.ADMIN_SECRET_KEY) {
     return res.status(403).json({ error: 'Forbidden' });
   }
 
-  const month = monthPeriod();
   const { error } = await supabase
-    .from('usage')
-    .delete()
-    .or(`period.eq.${month},period.like.${month}-%`);
+    .from('users')
+    .update({ clips_this_month: 0, last_reset: new Date().toISOString() })
+    .neq('id', '00000000-0000-0000-0000-000000000000');
 
   if (error) return res.status(500).json({ error: error.message });
   res.json({ message: 'Monthly clips reset for all users' });
