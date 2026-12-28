@@ -332,10 +332,11 @@ async function processVideoJob(data) {
     }
 
     // 11. Mark done — status completed at a real 100%
-    await supabase
+    const { error: doneErr } = await supabase
       .from('videos')
       .update({ status: 'completed', progress: 100, clips_count: createdClips.length, error: null })
       .eq('id', videoId);
+    if (doneErr) throw new Error(`Completed-status write failed: ${doneErr.message}`);
 
     console.log(`[worker] job ${videoId} done — ${createdClips.length} clips`);
     return { success: true, clipsCreated: createdClips.length };

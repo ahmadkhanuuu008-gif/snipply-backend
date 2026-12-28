@@ -188,15 +188,19 @@ router.post('/:videoId/process', auth, turnstile, async (req, res) => {
     const { settings, saveBrandKit } = req.body || {};
 
     // Verify video belongs to user
-    const { data: video } = await supabase
+    const { data: video, error: videoErr } = await supabase
       .from('videos')
       .select('*')
       .eq('id', videoId)
       .eq('user_id', req.user.id)
       .single();
 
-    if (!video) {
+    if (videoErr && videoErr.code === 'PGRST116') {
       return res.status(404).json({ error: 'Video not found' });
+    }
+    if (videoErr) {
+      console.error('[process] lookup failed:', videoErr.message);
+      return res.status(500).json({ error: `Video lookup failed: ${videoErr.message}` });
     }
 
     // Guard against double-queueing an already active job
@@ -286,15 +290,22 @@ router.post('/:videoId/process', auth, turnstile, async (req, res) => {
 // Get video status
 router.get('/:videoId/status', auth, async (req, res) => {
   try {
-    const { data: video } = await supabase
+    const { data: video, error } = await supabase
       .from('videos')
       .select('id, status, progress, error, clips_count, original_name, created_at')
       .eq('id', req.params.videoId)
       .eq('user_id', req.user.id)
       .single();
 
-    if (!video) {
+    // PGRST116 = zero (or multiple) rows — genuinely not this user's video.
+    // Any other error (e.g. a missing column) must surface as a 500, never
+    // silently masquerade as "not found".
+    if (error && error.code === 'PGRST116') {
       return res.status(404).json({ error: 'Video not found' });
+    }
+    if (error) {
+      console.error('[status] lookup failed:', error.message);
+      return res.status(500).json({ error: `Status lookup failed: ${error.message}` });
     }
 
     res.json(video);
@@ -306,14 +317,18 @@ router.get('/:videoId/status', auth, async (req, res) => {
 // GET clips for a video (with signed playback/download URLs)
 router.get('/:videoId/clips', auth, async (req, res) => {
   try {
-    const { data: video } = await supabase
+    const { data: video, error: videoErr } = await supabase
       .from('videos')
       .select('id, user_id')
       .eq('id', req.params.videoId)
       .eq('user_id', req.user.id)
       .single();
 
-    if (!video) return res.status(404).json({ error: 'Video not found' });
+    if (videoErr && videoErr.code === 'PGRST116') return res.status(404).json({ error: 'Video not found' });
+    if (videoErr) {
+      console.error('[clips] lookup failed:', videoErr.message);
+      return res.status(500).json({ error: `Video lookup failed: ${videoErr.message}` });
+    }
 
     const { data: clips } = await supabase
       .from('clips')

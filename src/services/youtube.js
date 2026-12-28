@@ -6,7 +6,10 @@ const path = require('path');
 const https = require('https');
 const http = require('http');
 
-// ── Strategy 1: yt-dlp with cookies + multiple player clients ────────────────
+// ── Strategy 1: yt-dlp with modern player clients ────────────────────────────
+// Hardcoded cookie strings are long-expired and only trigger harder bot
+// checks; cookies are now opt-in via the YOUTUBE_COOKIES env var (a raw
+// "Cookie: ..." header value) for users who want to bring their own session.
 async function tryYtDlp(url, targetDir) {
   const base = [
     '-f', 'bv*[ext=mp4][vcodec^=avc1][height<=720]+ba[ext=m4a]/b[height<=720]/b',
@@ -14,19 +17,21 @@ async function tryYtDlp(url, targetDir) {
     '--merge-output-format', 'mp4',
     '--socket-timeout', '20',
     '-o', path.join(targetDir, 'video.%(ext)s'),
-    '--add-header', 'Cookie: APISID=NsR7xL44BseZXT_O/A-EPV4ynk73-D68Vq; SAPISID=xSkKj7nJNBM40jip/AfmfnhW1beE8fsnJs; __Secure-1PAPISID=xSkKj7nJNBM40jip/AfmfnhW1beE8fsnJs; __Secure-3PAPISID=xSkKj7nJNBM40jip/AfmfnhW1beE8fsnJs; SID=g.a000EgmhVx62dJrs8WXAiV4LwJ93SLLj3iDAaZq71C5MW_A9FaQxjrhsxoKlsWJsOJQ-xN8eQAACgYKAXoSARISFQHGX2Mis72gGeHhHPVdmWUg-D78ZBoVAUF8yKoBZD_wxfhI1l6gABkiGpw20076; PREF=f4=4000000&f6=40000000; SIDCC=APD_SKEyL-qXcsqRUJuycpMbp2JNSE01AonwtrqfhukFFR2auF_dm9PiSTEGViLj-P12dKzK4w',
     '--add-header', 'User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
     '--add-header', 'Accept-Language: en-US,en;q=0.9',
     '--force-ipv4',
   ];
+  if (process.env.YOUTUBE_COOKIES) {
+    base.push('--add-header', `Cookie: ${process.env.YOUTUBE_COOKIES}`);
+  }
 
+  // First try yt-dlp's default client stack (it handles PO tokens itself on
+  // recent builds), then common fallbacks for datacenter-IP bot checks.
   const attempts = [
     base,
+    [...base, '--extractor-args', 'youtube:player_client=tv'],
     [...base, '--extractor-args', 'youtube:player_client=web_safari'],
     [...base, '--extractor-args', 'youtube:player_client=mweb'],
-    [...base, '--extractor-args', 'youtube:player_client=tv'],
-    [...base, '--extractor-args', 'youtube:player_client=android'],
-    [...base, '--extractor-args', 'youtube:player_client=ios'],
   ];
 
   let lastErr = null;
@@ -47,14 +52,17 @@ async function tryYtDlp(url, targetDir) {
   throw new Error(`yt-dlp failed: ${lastErr || 'unknown error'}`);
 }
 
-// ── Strategy 2: Invidious API fallback ───────────────────────────────────────
-const invidiousInstances = [
-  'https://invidious.snopyta.org',
-  'https://invidious.kavin.rocks',
-  'https://vid.puffyan.us',
-  'https://invidious.namazso.eu',
-  'https://yt.artemislena.eu',
-];
+// ── Strategy 2: Invidious API fallback (best-effort; override via env) ───────
+// Public instances come and go — set INVIDIOUS_INSTANCES (comma-separated
+// base URLs) to pin known-good ones for your deployment.
+const invidiousInstances = (process.env.INVIDIOUS_INSTANCES
+  ? process.env.INVIDIOUS_INSTANCES.split(',').map((s) => s.trim()).filter(Boolean)
+  : [
+      'https://inv.nadeko.net',
+      'https://invidious.nerdvpn.de',
+      'https://yewtu.be',
+      'https://invidious.f5.si',
+    ]);
 
 async function tryInvidious(url, targetDir) {
   const videoId = getYouTubeVideoId(url);
@@ -96,33 +104,44 @@ async function tryInvidious(url, targetDir) {
   throw new Error('All Invidious instances failed');
 }
 
-// ── Strategy 3: Cobalt.tools API fallback ────────────────────────────────────
+// ── Strategy 3: Cobalt API fallback ───────────────────────────────────────────
+// The old public /api/json endpoint now requires auth. Configure a cobalt
+// instance with COBALT_API_URL (and COBALT_API_KEY if it needs one).
 async function tryCobalt(url, targetDir) {
   const videoId = getYouTubeVideoId(url);
   if (!videoId) throw new Error('Could not extract video ID');
 
-  const response = await fetch('https://api.cobalt.tools/api/json', {
+  const apiBase = (process.env.COBALT_API_URL || 'https://api.cobalt.tools/').replace(/\/+$/, '/');
+  const headers = {
+    'Content-Type': 'application/json',
+    'Accept': 'application/json',
+  };
+  if (process.env.COBALT_API_KEY) {
+    headers['Authorization'] = `Api-Key ${process.env.COBALT_API_KEY}`;
+  }
+
+  const response = await fetch(`${apiBase}`, {
     method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'Accept': 'application/json',
-    },
+    headers,
     body: JSON.stringify({
       url: `https://youtube.com/watch?v=${videoId}`,
-      vQuality: '720',
-      isAudioOnly: false,
-      disableMetadata: true,
+      videoQuality: '720',
+      filenameStyle: 'basic',
     }),
   });
 
   if (!response.ok) throw new Error(`Cobalt API returned ${response.status}`);
 
   const data = await response.json();
-  if (data.status !== 'stream' && data.status !== 'redirect') {
-    throw new Error(`Cobalt returned status: ${data.status} - ${data.text || 'unknown'}`);
+  if (data.status === 'error') {
+    const code = data.error?.code || data.text || 'unknown';
+    throw new Error(`Cobalt error: ${code}`);
+  }
+  if (data.status !== 'stream' && data.status !== 'redirect' && data.status !== 'tunnel') {
+    throw new Error(`Cobalt returned status: ${data.status}`);
   }
 
-  const streamUrl = data.url;
+  const streamUrl = data.url || data.tunnel?.[0]?.url;
   if (!streamUrl) throw new Error('Cobalt did not return a download URL');
 
   const outputPath = path.join(targetDir, 'video.mp4');
@@ -167,7 +186,7 @@ async function downloadYouTubeVideoDir(url, targetDir) {
     console.log(`[youtube] cobalt failed: ${e.message.slice(0, 200)}`);
   }
 
-  throw new Error(`YouTube download failed (all strategies exhausted): ${errors.join(' | ')}`);
+  throw new Error(`Could not download this YouTube video (${errors.join(' | ').slice(0, 500)}). YouTube often blocks server IPs — try uploading the video file instead.`);
 }
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
@@ -183,16 +202,19 @@ function getYouTubeVideoId(url) {
   return null;
 }
 
-function getYouTubeTitle(url) {
+// Fast title lookup via YouTube's public oEmbed endpoint (no yt-dlp, no
+// cookies — safe to call on the request path for draft creation).
+async function getYouTubeTitle(url) {
+  const videoId = getYouTubeVideoId(url);
+  if (!videoId) return 'YouTube Video';
   try {
-    const { stdout } = execAsync(
-      `yt-dlp --no-playlist --skip-download --no-warnings --print title ${quote(url)}`,
-      { timeout: 45 * 1000, maxBuffer: 8 * 1024 * 1024 }
-    );
-    return (stdout.split('\n')[0] || '').trim() || 'YouTube Video';
-  } catch {
-    return 'YouTube Video';
+    const watchUrl = encodeURIComponent(`https://www.youtube.com/watch?v=${videoId}`);
+    const data = await fetchJson(`https://www.youtube.com/oembed?url=${watchUrl}&format=json`);
+    if (data?.title) return String(data.title).slice(0, 200);
+  } catch (err) {
+    console.log(`[youtube] oembed title failed: ${err.message.slice(0, 120)}`);
   }
+  return 'YouTube Video';
 }
 
 async function downloadYouTubeVideo(url, outputPath) {
