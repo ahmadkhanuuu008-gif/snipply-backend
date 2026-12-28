@@ -47,7 +47,7 @@ async function renderExtras(input, output, settings, duration, tempDir, musicPat
     const shadowColor = hShadow > 0 ? `black@${hShadow.toFixed(2)}` : 'black@0';
     const shadowX = hShadow > 0 ? 2 : 0;
     const shadowY = hShadow > 0 ? 2 : 0;
-    filters.push(`drawtext=font='DejaVu Sans':textfile='${file}':expansion=none:fontcolor=white@${hOpacity.toFixed(2)}:fontsize=${fontsize}:shadowcolor=${shadowColor}:shadowx=${shadowX}:shadowy=${shadowY}:x=(w*${hx})-text_w/2:y=(h*${hy})-text_h/2`);
+    filters.push(`drawtext=font='DejaVu Sans':textfile='${file}':expansion=none:fontcolor=white:alpha=${hOpacity}:fontsize=${fontsize}:shadowcolor=${shadowColor}:shadowx=${shadowX}:shadowy=${shadowY}:x=(w*${hx})-text_w/2:y=(h*${hy})-text_h/2`);
   }
   const signature = String(settings.signatureText || '').trim();
   if (signature) {
