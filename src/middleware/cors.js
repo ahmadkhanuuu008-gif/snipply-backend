@@ -10,8 +10,10 @@ const frontendOrigins = (process.env.FRONTEND_URL || '')
 module.exports = cors({
   origin: [
     ...frontendOrigins,
+    'https://snipplytools.vercel.app',
     'http://localhost:5173',
-    'http://localhost:3000'
+    'http://localhost:3000',
+    'http://localhost:7860'
   ],
   credentials: true,
   methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
