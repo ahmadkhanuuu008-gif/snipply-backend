@@ -132,7 +132,8 @@ function buildAssFile(destPath, whisperData, start, end, style = {}) {
   const fontSize = Math.max(12, Math.round(45 * (captionSize / 40) * scale * (tpl && tpl.scale ? tpl.scale : 1)));
   const fontSizeBox = fontSize + Math.max(1, Math.round(2 * scale));
   const outline = Math.max(2, Math.round(5 * scale));
-  const shadow = Math.max(1, Math.round(2 * scale));
+  const captionShadow = clampNum(style.captionShadow, 0, 100, 0);
+  const shadow = Math.max(0, Math.round((captionShadow / 100) * 5 * scale));
   const marginH = Math.round(60 * (playW / 720));
   const marginV = Math.round(300 * scale);
 
