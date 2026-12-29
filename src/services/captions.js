@@ -120,7 +120,7 @@ function buildAssFile(destPath, whisperData, start, end, style = {}) {
   const ratio = style.aspectRatio || '9:16';
   const { w: playW, h: playH } = getAspectDimensions(ratio);
   const scale = playH / 1280;
-  const captionSize = clampNum(style.captionSize, 20, 100, 40);
+  const captionSize = clampNum(style.captionSize, 10, 40, 20); // 20 = normal size
   const captionOpacity = clampNum(style.captionOpacity, 0, 100, 100);
   const baseFont = String(style.font || (tpl && tpl.font) || 'DejaVu Sans').replace(/[',]/g, ' ').trim() || 'DejaVu Sans';
   const textColor = style.textColor || (tpl && tpl.text) || '#ffffff';
@@ -139,7 +139,7 @@ function buildAssFile(destPath, whisperData, start, end, style = {}) {
     : hexToAss((tpl && tpl.outline) || '#000000', captionOpacity);
   const backCol = tpl && tpl.glow ? hexToAss(tpl.hi, 55) : '&H7F000000';
 
-  const fontSize = Math.max(12, Math.round(45 * (captionSize / 40) * scale * (tpl && tpl.scale ? tpl.scale : 1)));
+  const fontSize = Math.max(12, Math.round(45 * (captionSize / 20) * scale * (tpl && tpl.scale ? tpl.scale : 1)));
   const outline = style.captionStroke != null && style.captionStroke !== ''
     ? Math.max(0, Math.round(fontSize * (clampNum(style.captionStroke, 0, 100, 0) / 100) * 0.30))
     : tpl && tpl.stroke ? Math.max(1, Math.round(fontSize * tpl.stroke * 0.35)) : Math.max(2, Math.round(5 * scale));

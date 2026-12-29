@@ -286,7 +286,7 @@ function validateSettings(input) {
     signature, music, muteVideo, endCard,
     // captions
     captionsEnabled, captionStyle,
-    captionSize: clampInt(s.captionSize, 20, 100, 40),
+    captionSize: clampInt(s.captionSize, 10, 40, 20),
     captionOpacity: clampInt(s.captionOpacity, 0, 100, 100),
     captionShadow: clampInt(s.captionShadow, 0, 100, 0),
     captionLines: clampInt(s.captionLines, 1, 3, 1),
