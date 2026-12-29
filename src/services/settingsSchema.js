@@ -15,10 +15,10 @@ const LOOKS = [
   'clean_pop', 'black_white', 'vintage_film', 'soft_matte', 'vivid',
 ];
 
-// 53 caption style templates: original 9 + 45 Opus-style (Karaoke shared)
+// 54 caption style templates: original 9 + 45 Opus-style (Karaoke shared) + Lime Pop
 // (must match services/captionStyles.js names)
 const CAPTION_STYLES = [
-  'Hustle', 'Bounce', 'Highlighter', 'Neon', 'Deep Dive', 'Cinema', 'Marker', 'Clean', 'Word Cut', 'Marker Sweep', 'Negative Keywords', 'Karaoke', 'Handwritten', 'Mozi', 'Simple', 'Soft Build', 'Typewriter', 'Glide', 'Doodle', 'Editorial', 'Soft Cut', 'Beasty', 'Think Media', 'Popline', 'Deep Diver', 'Youshaei', 'Pod P', 'Punch', 'Retro 3D', 'Bouncing Dot', 'Breathe', 'Crossline', 'Focus', 'With Backdrop', 'Elastic', 'Handheld', 'Stack Cut', 'Negative Text', 'Chip Background', 'Glitch Infinite', 'Highlighter Box', 'Baby Earthquake', 'Grow', 'Seamless Bounce', 'Soft Landing', 'Blur Switch', 'Sticker', 'Font Shuffle', 'Decode', 'Comic', 'Blur In', 'Baby Steps', 'Sunset',
+  'Hustle', 'Bounce', 'Highlighter', 'Neon', 'Deep Dive', 'Cinema', 'Marker', 'Clean', 'Word Cut', 'Marker Sweep', 'Negative Keywords', 'Karaoke', 'Handwritten', 'Mozi', 'Simple', 'Soft Build', 'Typewriter', 'Glide', 'Doodle', 'Editorial', 'Soft Cut', 'Beasty', 'Think Media', 'Popline', 'Deep Diver', 'Youshaei', 'Pod P', 'Punch', 'Retro 3D', 'Bouncing Dot', 'Breathe', 'Crossline', 'Focus', 'With Backdrop', 'Elastic', 'Handheld', 'Stack Cut', 'Negative Text', 'Chip Background', 'Glitch Infinite', 'Highlighter Box', 'Baby Earthquake', 'Grow', 'Seamless Bounce', 'Soft Landing', 'Blur Switch', 'Sticker', 'Font Shuffle', 'Decode', 'Comic', 'Blur In', 'Baby Steps', 'Sunset', 'Lime Pop',
 ];
 
 // Languages exposed in the UI. `spoken` feeds Whisper (ISO-639-1),

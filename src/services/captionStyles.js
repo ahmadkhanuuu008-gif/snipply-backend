@@ -1,5 +1,5 @@
 // Snipply caption styles — clean-room recreation of common short-form
-// caption looks (45 styles) + the original 9 Snipply styles (keys kept
+// caption looks (45 styles) + Lime Pop + the original 9 Snipply styles (keys kept
 // working for backward compatibility). Rendered as ASS/libass traits by
 // src/services/captions.js. No third-party caption code or assets used.
 // Fonts fall back gracefully if not installed (see Dockerfile font note).
@@ -103,6 +103,10 @@ const CAPTION_STYLES = {
   blurin:         S('Blur In', 'Inter', { per: 3, entry: 'blur-in', activeColor: true, hi: '#e2e8f0' }),
   babysteps:      S('Baby Steps', 'Quicksand', { per: 3, entry: 'baby-steps', text: '#ffffff', outline: '#ec4899', stroke: 0.3, hi: '#ec4899' }),
   sunset:         S('Sunset', 'Archivo Black', { bold: false, per: 3, upper: true, effect: 'gradient', hi: '#ec4899', hi2: '#ffffff', entry: 'pop' }),
+
+  // ── Lime Pop: white mixed-case words, lime-green keywords popping larger,
+  //    black outline/shadow, energetic word-by-word pop (clean-room) ──
+  limepop:        S('Lime Pop', 'Fredoka', { per: 3, effect: 'keyword', keywordScale: 0.18, text: '#ffffff', outline: '#000000', stroke: 0.30, shadow: 0.10, scale: 1.12, activeScale: 0.18, entry: 'pop', hi: '#b6ff2e', hi2: '#b6ff2e' }),
 };
 
 const norm = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9]/g, '');

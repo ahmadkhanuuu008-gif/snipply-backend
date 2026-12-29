@@ -219,9 +219,11 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
         }
         if (tpl.reveal && j > i) return `{\\alpha&HFF&}${word}{\\alpha&H00&}`;
         if (tpl.effect === 'keyword' && isKeyword(x.word)) {
+          const ks = tpl.keywordScale ? Math.round(100 * (1 + tpl.keywordScale)) : 100;
+          const ka = tpl.keywordScale ? Math.round(100 * (1 + tpl.keywordScale + 0.10)) : 100;
           return j === i
-            ? `{\\1c${highlight}&\\3c${primary}&}${word}{\\1c${primary}&\\3c${outlineCol}&}`
-            : `{\\1c${highlight}&}${word}{\\1c${primary}&}`;
+            ? `{\\1c${highlight}&\\fscx${ka}\\fscy${ka}}${word}{\\1c${primary}&\\fscx100\\fscy100}`
+            : `{\\1c${highlight}&\\fscx${ks}\\fscy${ks}}${word}{\\1c${primary}&\\fscx100\\fscy100}`;
         }
         if (j === i) {
           const col = tpl.box || tpl.chip ? hexToAss(tpl.boxText || '#000000', captionOpacity) : highlight;
