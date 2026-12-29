@@ -146,10 +146,12 @@ function applyCustomize(tpl, customize = {}) {
   if (customize.textColor) t.text = customize.textColor;
   if (customize.case === 'uppercase') { t.upper = true; t.lower = false; }
   if (customize.case === 'lowercase') { t.lower = true; t.upper = false; }
-  if (customize.case === 'as-typed') { t.upper = false; t.lower = false; }
+  if (customize.case === 'as-typed' || customize.case === 'asTyped') { t.upper = false; t.lower = false; }
   if (customize.animation && CAPTION_ANIMATIONS.some((a) => a.key === customize.animation)) {
     t.entry = customize.animation;
   }
+  if (customize.italic != null) t.italic = !!customize.italic;
+  if (customize.underline != null) t.underline = !!customize.underline;
   return t;
 }
 

@@ -262,6 +262,10 @@ async function processVideoJob(data) {
         || (settings.captionX != null && settings.captionY != null
           ? { x: settings.captionX, y: settings.captionY } : undefined),
       captionShadow: settings.captionShadow,
+      captionLines: settings.captionLines,
+      captionStroke: settings.captionStroke,
+      captionItalic: settings.captionItalic,
+      captionUnderline: settings.captionUnderline,
       fontWeight: settings.fontWeight,
       captionCase: settings.captionCase,
       animation: settings.animation,

@@ -289,6 +289,17 @@ function validateSettings(input) {
     captionSize: clampInt(s.captionSize, 20, 100, 40),
     captionOpacity: clampInt(s.captionOpacity, 0, 100, 100),
     captionShadow: clampInt(s.captionShadow, 0, 100, 0),
+    captionLines: clampInt(s.captionLines, 1, 3, 1),
+    captionStroke: s.captionStroke === undefined || s.captionStroke === null || s.captionStroke === ''
+      ? null : clampInt(s.captionStroke, 0, 100, null),
+    captionItalic: s.captionItalic === undefined || s.captionItalic === null ? null : asBool(s.captionItalic, false),
+    captionUnderline: s.captionUnderline === undefined || s.captionUnderline === null ? null : asBool(s.captionUnderline, false),
+    captionPosition: (() => {
+      const pos = s.captionPosition && typeof s.captionPosition === 'object' ? s.captionPosition : null;
+      const x = pos ? Number(pos.x) : captionX; const y = pos ? Number(pos.y) : captionY;
+      return Number.isFinite(x) && Number.isFinite(y)
+        ? { x: Math.max(0, Math.min(1, x)), y: Math.max(0, Math.min(1, y)) } : null;
+    })(),
     captionX, captionY,
     captionBackground,
     captionEffect,

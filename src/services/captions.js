@@ -84,13 +84,17 @@ function buildAssFile(destPath, whisperData, start, end, style = {}) {
     animation: style.customize?.animation || style.animation,
     case: style.customize?.case || style.captionCase,
     weight: style.customize?.weight ?? style.fontWeight,
+    italic: style.customize?.italic ?? style.captionItalic,
+    underline: style.customize?.underline ?? style.captionUnderline,
   });
   const clipDur = Math.max(0, end - start);
 
   let events = [];
   if (words.length > 0) {
     const inRange = words.filter((w) => (w.end ?? 0) > start && (w.start ?? 0) < end);
-    const lines = groupWords(inRange, tpl ? tpl.per : 4, tpl && tpl.per > 4 ? 42 : 18);
+    const maxLines = Math.max(1, Math.min(3, Math.round(Number(style.captionLines) || 1)));
+    const perLine = tpl ? tpl.per : 4;
+    const lines = groupWords(inRange, perLine * maxLines, (tpl && tpl.per > 4 ? 42 : 18) * maxLines);
     events = lines.map((line) => ({
       start: Math.max(0, line[0].start - start),
       end: Math.min(clipDur, line[line.length - 1].end - start),
@@ -136,7 +140,9 @@ function buildAssFile(destPath, whisperData, start, end, style = {}) {
   const backCol = tpl && tpl.glow ? hexToAss(tpl.hi, 55) : '&H7F000000';
 
   const fontSize = Math.max(12, Math.round(45 * (captionSize / 40) * scale * (tpl && tpl.scale ? tpl.scale : 1)));
-  const outline = tpl && tpl.stroke ? Math.max(1, Math.round(fontSize * tpl.stroke * 0.35)) : Math.max(2, Math.round(5 * scale));
+  const outline = style.captionStroke != null && style.captionStroke !== ''
+    ? Math.max(0, Math.round(fontSize * (clampNum(style.captionStroke, 0, 100, 0) / 100) * 0.30))
+    : tpl && tpl.stroke ? Math.max(1, Math.round(fontSize * tpl.stroke * 0.35)) : Math.max(2, Math.round(5 * scale));
   const captionShadow = clampNum(style.captionShadow, 0, 100, 0);
   const shadow = (tpl && tpl.glow ? Math.round(6 * scale)
     : Math.max(0, Math.round(fontSize * ((tpl && tpl.shadow) || 0.04))))
@@ -247,8 +253,14 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
         return word;
       });
 
-      const joiner = tpl.effect === 'stack' ? '\\N' : ' ';
-      const text = parts.join(joiner);
+      const maxLines2 = Math.max(1, Math.min(3, Math.round(Number(style.captionLines) || 1)));
+      let text;
+      if (tpl.effect === 'stack') text = parts.join('\\N');
+      else if (maxLines2 > 1) {
+        const per = Math.max(1, tpl.per || 3); const rows = [];
+        for (let k = 0; k < parts.length; k += per) rows.push(parts.slice(k, k + per).join(' '));
+        text = rows.slice(0, maxLines2).join('\\N');
+      } else text = parts.join(' ');
       const entry = entryTag(tpl.entry || 'pop', i === 0, dialogues.length);
       const tilt = tpl.tilt ? `{\\frz${(dialogues.length % 3) - 1}}` : '';
 
