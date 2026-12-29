@@ -42,7 +42,8 @@ const fmt = (sec) => {
 };
 const esc = (s) => String(s).replace(/[{}]/g, '').replace(/\n/g, ' ');
 
-// Entry animation tag for a line (first word step) — 20 animations.
+// Entry animation tag — 45 animations, smooth eased approximations.
+// Exactly one word (the spoken word) is highlighted per step; others normal.
 function entryTag(anim, isFirst, seed = 0) {
   if (!isFirst && !['breathe', 'baby-earthquake', 'glitch-zoom'].includes(anim)) return '{\\fad(40,30)}';
   switch (anim) {
@@ -62,6 +63,20 @@ function entryTag(anim, isFirst, seed = 0) {
     case 'glitch-zoom': return '{\\fscx130\\fscy90\\t(0,90,\\fscx100\\fscy100)}';
     case 'underline': case 'box': case 'highlighter-box': case 'backdrop':
       return '{\\fad(70,40)}';
+    case 'letter-rise': case 'rise': return '{\\move(0,26,0,0,0,240)\\fad(90,50)}';
+    case 'letter-drop': case 'bounce-down': return '{\\move(0,-34,0,0,0,200)\\fad(70,40)}';
+    case 'letter-spring': case 'bouncy-reveal': case 'elastic': return '{\\fscx72\\fscy72\\t(0,150,\\fscx108\\fscy108)\\t(150,300,\\fscx100\\fscy100)\\fad(60,40)}';
+    case 'letter-flip': return '{\\fscx20\\t(0,220,\\fscx100)\\fad(80,40)}';
+    case 'letter-glide': case 'drift': case 'sweep': return '{\\move(-34,0,0,0,0,260)\\fad(100,50)}';
+    case 'bounce-left': return '{\\move(-44,0,0,0,0,200)\\fad(70,40)}';
+    case 'bounce-right': return '{\\move(44,0,0,0,0,200)\\fad(70,40)}';
+    case 'settle': case 'focus-settle': return '{\\blur6\\fscx104\\fscy104\\t(0,260,\\blur0\\fscx100\\fscy100)\\fad(90,50)}';
+    case 'launch': case 'letter-rush': return '{\\fscx60\\fscy60\\t(0,120,\\fscx112\\fscy112)\\t(120,240,\\fscx100\\fscy100)}';
+    case 'blur-fade': case 'blur-reveal': case 'blur-unfold': case 'blur-lift': case 'fade':
+      return '{\\blur12\\alpha&H90&\\t(0,300,\\blur0\\alpha&H00&)}';
+    case 'flicker': return '{\\alpha&H60&\\t(0,70,\\alpha&H00&)\\t(70,130,\\alpha&H40&)\\t(130,210,\\alpha&H00&)}';
+    case 'wave': return '{\\move(0,14,0,-6,0,180)\\fad(80,40)}';
+    case 'typewriter-wipe': return '{\\clip(0,0,0,9999)\\t(0,280,\\clip(0,0,9999,9999))\\fad(40,40)}';
     default: return '{\\fad(90,60)}';
   }
 }
