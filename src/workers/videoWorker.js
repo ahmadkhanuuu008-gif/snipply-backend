@@ -7,8 +7,9 @@ const { getPresignedDownloadUrl, deleteFile, uploadFile } = require('../services
 const { downloadYouTubeVideo, downloadYouTubeVideoDir } = require('../services/youtube');
 const { extractAudioWav, getVideoDuration, makeClip } = require('../services/ffmpeg');
 const { transcribeAudio } = require('../services/whisper');
-const { findViralMoments } = require('../services/gemini');
-const { findViralMomentsGroq } = require('../services/groqMoments');
+const { findViralMoments, MOMENTS_MODEL: GEMINI_MODEL } = require('../services/gemini');
+const { findViralMomentsOpenRouter } = require('../services/openrouter');
+const { findViralMomentsGroq, GROQ_MODEL } = require('../services/groqMoments');
 const { buildAssFile, burnCaptions } = require('../services/captions');
 const https = require('https');
 const { renderExtras } = require('../services/renderExtras');
@@ -124,26 +125,63 @@ async function processVideoJob(data) {
       console.log(`[worker] transcription failed (will proceed without captions): ${err.message}`);
     }
 
-    // 5. Find viral moments: Gemini → Groq LLM → evenly spaced fallback
+    // 5. Find viral moments: Gemini → DeepSeek (OpenRouter) → Kimi (OpenRouter) → Groq
+    // Each step has a ~10s hard timeout so a slow/dead free model won't stall the job.
     await setStatus('finding_moments');
     let moments = [];
+    let usedModel = 'none';
+
+    // Step 1: Gemini
     try {
       const res = await findViralMoments(transcript, duration, settings);
       moments = res.clips;
-      console.log(`[worker] Gemini moments: ${moments.length}`);
+      usedModel = GEMINI_MODEL;
+      console.log(`[worker] ${usedModel} moments: ${moments.length}`);
     } catch (err1) {
-      console.log(`[worker] Gemini failed: ${err1.message.slice(0, 140)}`);
+      console.log(`[worker] ${GEMINI_MODEL} failed: ${err1.message.slice(0, 140)}`);
+
+      // Step 2: DeepSeek via OpenRouter (free)
       try {
-        const res = await findViralMomentsGroq(transcript, duration, settings);
+        const res = await findViralMomentsOpenRouter(
+          process.env.OPENROUTER_API_KEY,
+          'deepseek/deepseek-chat:free',
+          transcript, duration, settings
+        );
         moments = res.clips;
-        console.log(`[worker] Groq moments: ${moments.length}`);
+        usedModel = 'deepseek/deepseek-chat:free';
+        console.log(`[worker] ${usedModel} moments: ${moments.length}`);
       } catch (err2) {
-        console.log(`[worker] Groq moments failed: ${err2.message.slice(0, 140)} — fallback evenly spaced`);
-        moments = evenlySpacedClips(duration, fallbackLength, clipCountLimit).map((c, i) => ({
-          ...c,
-          title: `Highlight ${i + 1}`,
-          score: 70,
-        }));
+        console.log(`[worker] ${err2.message.slice(0, 140)}`);
+
+        // Step 3: Kimi via OpenRouter (free)
+        try {
+          const res = await findViralMomentsOpenRouter(
+            process.env.OPENROUTER_API_KEY,
+            'moonshotai/kimi-k2:free',
+            transcript, duration, settings
+          );
+          moments = res.clips;
+          usedModel = 'moonshotai/kimi-k2:free';
+          console.log(`[worker] ${usedModel} moments: ${moments.length}`);
+        } catch (err3) {
+          console.log(`[worker] ${err3.message.slice(0, 140)}`);
+
+          // Step 4: Groq (final fallback)
+          try {
+            const res = await findViralMomentsGroq(transcript, duration, settings);
+            moments = res.clips;
+            usedModel = GROQ_MODEL;
+            console.log(`[worker] ${usedModel} moments: ${moments.length}`);
+          } catch (err4) {
+            console.log(`[worker] ${GROQ_MODEL} failed: ${err4.message.slice(0, 140)} — fallback evenly spaced`);
+            moments = evenlySpacedClips(duration, fallbackLength, clipCountLimit).map((c, i) => ({
+              ...c,
+              title: `Highlight ${i + 1}`,
+              score: 70,
+            }));
+            usedModel = 'evenly-spaced-fallback';
+          }
+        }
       }
     }
 
@@ -256,6 +294,7 @@ async function processVideoJob(data) {
           end_time: Math.round((moment.end || (moment.start + fallbackLength)) * 10) / 10,
           virality_score: Math.round(Number(moment.score) || 70),
           duration: Math.round((moment.end - moment.start) * 10) / 10,
+          model: usedModel,
         })
         .select()
         .single();
