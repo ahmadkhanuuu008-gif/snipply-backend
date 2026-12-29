@@ -139,7 +139,7 @@ async function main() {
   {
     const g = usageSvc.limitsFor(true), u = usageSvc.limitsFor(false);
     const ok = g.userLimit === 30 && u.userLimit === 10 && g.ipLimit === 5 && g.dailyLimit === 20;
-    report(ok ? 'PASS' : 'FAIL', 'env-driven limits (guest 30 / user 10 / ip 5 / daily 20)',
+    report(ok ? 'PASS' : 'FAIL', 'env-driven limits (guest 30 / user 30 / ip 5 / daily 20)',
       JSON.stringify({ g, u }));
     const h1 = usageSvc.hashIp('1.2.3.4'), h2 = usageSvc.hashIp('1.2.3.4');
     report(h1 === h2 && /^[0-9a-f]{64}$/.test(h1) && usageSvc.hashIp('1.2.3.5') !== h1
@@ -184,8 +184,8 @@ async function main() {
       typeof s.clips_remaining === 'number' && typeof s.resets_on === 'string' &&
       typeof s.is_guest === 'boolean';
     report(statsOk ? 'PASS' : 'FAIL', 'GET /api/stats contract (req 6)', JSON.stringify(s));
-    report(s.clips_limit === 10 && s.is_guest === false ? 'PASS' : 'FAIL',
-      'signed-in stats: limit 10, is_guest false', JSON.stringify(s));
+    report(s.clips_limit === 30 && s.is_guest === false ? 'PASS' : 'FAIL',
+      'signed-in stats: limit 30, is_guest false', JSON.stringify(s));
 
     // Parallel claim: 6 concurrent against a limit of 3 → exactly 3 succeed
     const period = monthPeriod();
@@ -278,7 +278,7 @@ async function main() {
     // Worker failure refunds the slot (data.claim rides in job data)
     await admin.rpc('claim_clip_slot', {
       p_user_id: userA.userId, p_is_guest: false, p_ip_hash: null,
-      p_user_limit: 10, p_ip_limit: 0, p_daily_limit: 0,
+      p_user_limit: 30, p_ip_limit: 0, p_daily_limit: 0,
     });
     const beforeWorker = await usageSvc.getUsage({ userId: userA.userId, isGuest: false });
     const { processVideoJob } = require('../src/workers/videoWorker');

@@ -13,7 +13,7 @@ function intEnv(name, fallback) {
 // All limit numbers come from env vars (requirement: configurable)
 function limitsFor(isGuest) {
   return {
-    userLimit: isGuest ? intEnv('GUEST_MONTHLY_LIMIT', 30) : intEnv('USER_MONTHLY_LIMIT', 10),
+    userLimit: isGuest ? intEnv('GUEST_MONTHLY_LIMIT', 30) : intEnv('USER_MONTHLY_LIMIT', 30),
     ipLimit: isGuest ? intEnv('GUEST_IP_MONTHLY_LIMIT', 5) : 0,
     dailyLimit: isGuest ? intEnv('GUEST_DAILY_LIMIT', 20) : 0,
   };
@@ -98,7 +98,7 @@ function limitMessage(claim) {
   if (claim.reason === 'ip_limit') {
     return `This network has used its ${claim.limit ?? ''} free guest clips this month. Sign in for your own limit — resets on the 1st.`;
   }
-  const limit = claim.limit ?? 10;
+  const limit = claim.limit ?? 30;
   return `You have used your ${limit} free clips this month. Resets on the 1st. Snipply is free forever — come back next month!`;
 }
 

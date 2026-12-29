@@ -38,7 +38,7 @@ router.get('/usage', auth, async (req, res) => {
       .single();
     res.json({
       used: user?.clips_this_month || 0,
-      limit: 10,
+      limit: 30,
       resets_on: new Date(new Date().getFullYear(), new Date().getMonth() + 1, 1).toISOString(),
       plan: 'free'
     });

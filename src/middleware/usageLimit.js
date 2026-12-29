@@ -31,10 +31,10 @@ module.exports = async (req, res, next) => {
       return next();
     }
 
-    if ((user.clips_this_month || 0) >= 10) {
+    if ((user.clips_this_month || 0) >= 30) {
       return res.status(429).json({
         error: 'Monthly limit reached',
-        message: 'You have used your 10 free clips this month. Resets on the 1st. Snipply is free forever — come back next month!',
+        message: 'You have used your 30 free clips this month. Resets on the 1st. Snipply is free forever — come back next month!',
         resets_on: new Date(now.getFullYear(), now.getMonth() + 1, 1).toISOString()
       });
     }
