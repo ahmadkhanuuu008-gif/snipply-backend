@@ -48,6 +48,7 @@ async function main() {
     alter table public.clips add column if not exists end_time double precision;
     alter table public.clips add column if not exists virality_score integer default 0;
     alter table public.clips add column if not exists duration double precision;
+    alter table public.clips add column if not exists model text;
     -- indexes
     create index if not exists clips_video_idx on public.clips (video_id);
     create index if not exists videos_user_idx on public.videos (user_id, created_at);

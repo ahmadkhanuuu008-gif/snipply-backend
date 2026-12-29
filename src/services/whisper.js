@@ -5,6 +5,7 @@
 // (Transformers.js/WASM) at $0 server cost — see README "Captions & Whisper".
 const Groq = require('groq-sdk');
 const fs = require('fs');
+const { buildPrompt, validateClips } = require('./clipSelection');
 
 let client = null;
 function getClient() {
