@@ -65,7 +65,8 @@ async function processVideoJob(data) {
 
     const aspectRatio = settings.aspectRatio || '9:16';
     const exportSize = settings.exportSize && settings.exportSize !== 'auto' ? settings.exportSize : 'auto';
-    const captionsEnabled = settings.captionsEnabled !== false;
+    const captionOnly = settings.workflow === 'captions';
+    const captionsEnabled = captionOnly || settings.captionsEnabled !== false;
     const clipCountLimit = /^\d+$/.test(String(settings.clipCount || '')) ? Number(settings.clipCount) : 5;
     const fallbackLength = LENGTH_SECONDS[String(settings.clipLength || '')] || 45;
 
@@ -108,7 +109,10 @@ async function processVideoJob(data) {
     try {
       duration = await getVideoDuration(videoPath);
     } catch {}
-    if (!duration || !isFinite(duration) || duration <= 0) duration = 180;
+    if (!duration || !isFinite(duration) || duration <= 0) {
+      if (captionOnly) throw new Error('Could not read the video duration.');
+      duration = 180;
+    }
     console.log(`[worker] duration=${duration.toFixed(1)}s`);
 
     // 4. Extract audio + transcribe
@@ -122,14 +126,20 @@ async function processVideoJob(data) {
       transcript = transcription?.text || '';
       console.log(`[worker] transcript len=${transcript.length}`);
     } catch (err) {
+      if (captionOnly) throw new Error('Transcription failed. Please retry with a video containing speech.');
       console.log(`[worker] transcription failed (will proceed without captions): ${err.message}`);
     }
 
+    let moments = [];
+    let usedModel = 'none';
+    if (captionOnly) {
+      if (!transcript.trim()) throw new Error('No speech was detected in this video.');
+      moments = [{ start: 0, end: duration, title: 'Captioned video' }];
+      usedModel = 'captions';
+    } else {
     // 5. Find viral moments: Gemini → DeepSeek (OpenRouter) → Kimi (OpenRouter) → Groq
     // Each step has a ~10s hard timeout so a slow/dead free model won't stall the job.
     await setStatus('finding_moments');
-    let moments = [];
-    let usedModel = 'none';
 
     // Step 1: Gemini
     try {
@@ -220,6 +230,7 @@ async function processVideoJob(data) {
     if (moments.length === 0) {
       moments = [{ start: 0, end: Math.min(duration, fallbackLength), title: 'Highlight 1', score: 70 }];
     }
+    }
     console.log(`[worker] final moments: ${moments.length} (ratio=${aspectRatio}, size=${exportSize}, captions=${captionsEnabled})`);
 
     // 6a. Cut every clip to the chosen aspect ratio
@@ -266,9 +277,11 @@ async function processVideoJob(data) {
             captioned = fs.existsSync(finalPath) && fs.statSync(finalPath).size > 10000;
           }
         } catch (err) {
+          if (captionOnly) throw new Error('Could not render captions. Please retry.');
           console.log(`[worker] captions failed for clip ${i}: ${err.message.slice(0, 120)}`);
         }
       }
+      if (captionOnly && !captioned) throw new Error('Could not render captions. Please retry.');
       if (!captioned) fs.renameSync(rawPath, finalPath);
       const decorated = path.join(tmpDir, `decorated-${i}.mp4`);
       if (await renderExtras(finalPath, decorated, settings, moment.end - moment.start, tmpDir, musicPath)) {

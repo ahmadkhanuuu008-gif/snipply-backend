@@ -275,6 +275,7 @@ function validateSettings(input) {
   const saveBrandKit = asBool(s.saveBrandKit, false);
 
   const settings = {
+    workflow: s.workflow === 'captions' ? 'captions' : 'clips',
     // layout
     aspectRatio, exportSize: exportSize === 'auto' ? 'auto' : exportSize, followFace,
     // selection
