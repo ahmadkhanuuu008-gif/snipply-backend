@@ -15,10 +15,10 @@ const LOOKS = [
   'clean_pop', 'black_white', 'vintage_film', 'soft_matte', 'vivid',
 ];
 
-// The 9 caption style templates (must match services/captionStyles.js names)
+// 53 caption style templates: original 9 + 45 Opus-style (Karaoke shared)
+// (must match services/captionStyles.js names)
 const CAPTION_STYLES = [
-  'Hustle', 'Bounce', 'Highlighter', 'Neon', 'Deep Dive',
-  'Karaoke', 'Cinema', 'Marker', 'Clean',
+  'Hustle', 'Bounce', 'Highlighter', 'Neon', 'Deep Dive', 'Cinema', 'Marker', 'Clean', 'Word Cut', 'Marker Sweep', 'Negative Keywords', 'Karaoke', 'Handwritten', 'Mozi', 'Simple', 'Soft Build', 'Typewriter', 'Glide', 'Doodle', 'Editorial', 'Soft Cut', 'Beasty', 'Think Media', 'Popline', 'Deep Diver', 'Youshaei', 'Pod P', 'Punch', 'Retro 3D', 'Bouncing Dot', 'Breathe', 'Crossline', 'Focus', 'With Backdrop', 'Elastic', 'Handheld', 'Stack Cut', 'Negative Text', 'Chip Background', 'Glitch Infinite', 'Highlighter Box', 'Baby Earthquake', 'Grow', 'Seamless Bounce', 'Soft Landing', 'Blur Switch', 'Sticker', 'Font Shuffle', 'Decode', 'Comic', 'Blur In', 'Baby Steps', 'Sunset',
 ];
 
 // Languages exposed in the UI. `spoken` feeds Whisper (ISO-639-1),
@@ -295,6 +295,14 @@ function validateSettings(input) {
     textColor: normHex(s.textColor, '#ffffff'),
     highlightColor: normHex(s.highlightColor, null),
     font: sanitizeFont(s.font),
+    fontWeight: typeof s.fontWeight === 'string' ? s.fontWeight.slice(0, 20) : '',
+    captionCase: ['asTyped', 'uppercase', 'lowercase'].includes(s.captionCase) ? s.captionCase : '',
+    animation: typeof s.animation === 'string' ? s.animation.replace(/[^A-Za-z0-9 _-]/g, '').slice(0, 40) : '',
+    autoHookEnabled: asBool(s.autoHookEnabled, false),
+    autoHookType: s.autoHookType === 'headline' ? 'headline' : 'viral',
+    autoHookText: typeof s.autoHookText === 'string' ? s.autoHookText.slice(0, 120) : '',
+    showHookOnly: asBool(s.showHookOnly, false),
+    captionLanguage: typeof s.captionLanguage === 'string' ? s.captionLanguage.slice(0, 40) : '',
     // look
     look, lookStrength, sharpen, vintage, filmGrain, glow, vignette,
     // brand kit

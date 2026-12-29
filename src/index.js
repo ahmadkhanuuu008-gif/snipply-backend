@@ -42,8 +42,14 @@ app.get('/health', (req, res) => {
 
 // Real caption styles the backend can burn (frontend picker should use these)
 app.get('/api/caption-styles', (req, res) => {
-  const { listCaptionStyles } = require('./services/captionStyles');
-  res.json({ styles: listCaptionStyles() });
+  const { listCaptionStyles, listCaptionFonts, listCaptionAnimations } = require('./services/captionStyles');
+  const { CAPTION_LANGUAGES } = require('./services/captionTranslate');
+  res.json({
+    styles: listCaptionStyles(),
+    fonts: listCaptionFonts(),
+    animations: listCaptionAnimations(),
+    languages: CAPTION_LANGUAGES,
+  });
 });
 
 // 404 handler

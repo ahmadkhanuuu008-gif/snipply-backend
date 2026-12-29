@@ -11,6 +11,8 @@ const { findViralMoments, MOMENTS_MODEL: GEMINI_MODEL } = require('../services/g
 const { findViralMomentsOpenRouter } = require('../services/openrouter');
 const { findViralMomentsGroq, GROQ_MODEL } = require('../services/groqMoments');
 const { buildAssFile, burnCaptions } = require('../services/captions');
+const { resolveAutoHook } = require('../services/autoHook');
+const { translateWhisperData } = require('../services/captionTranslate');
 const https = require('https');
 const { renderExtras } = require('../services/renderExtras');
 
@@ -256,8 +258,21 @@ async function processVideoJob(data) {
       captionOpacity: settings.captionOpacity,
       aspectRatio,
       captionStyle: settings.captionStyle,
-      captionPosition: settings.captionPosition,
+      captionPosition: settings.captionPosition
+        || (settings.captionX != null && settings.captionY != null
+          ? { x: settings.captionX, y: settings.captionY } : undefined),
+      captionShadow: settings.captionShadow,
+      fontWeight: settings.fontWeight,
+      captionCase: settings.captionCase,
+      animation: settings.animation,
     };
+    // Caption translation (once per job, not per clip) + auto hook base.
+    let captionData = transcription;
+    if (captionsEnabled && transcription && settings.captionLanguage
+        && settings.captionLanguage !== 'English') {
+      try { captionData = await translateWhisperData(transcription, settings.captionLanguage); }
+      catch (err) { console.log(`[worker] caption translation failed, using original: ${err.message.slice(0, 100)}`); }
+    }
 
     const createdClips = [];
     // Reclaim heap high-water from earlier stages before the memory-heaviest
@@ -272,7 +287,12 @@ async function processVideoJob(data) {
       let captioned = false;
       if (captionsEnabled && transcription) {
         try {
-          if (buildAssFile(assPath, transcription, moment.start, moment.end, captionStyle)) {
+          const clipTranscript = (transcription.words || [])
+            .filter((w) => w.end > moment.start && w.start < moment.end)
+            .map((w) => w.word).join(' ');
+          const autoHook = settings.autoHookEnabled
+            ? await resolveAutoHook(settings, clipTranscript).catch(() => null) : null;
+          if (buildAssFile(assPath, captionData, moment.start, moment.end, { ...captionStyle, autoHook })) {
             await burnCaptions(rawPath, assPath, finalPath);
             captioned = fs.existsSync(finalPath) && fs.statSync(finalPath).size > 10000;
           }

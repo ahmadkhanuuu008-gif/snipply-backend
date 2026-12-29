@@ -1,23 +1,20 @@
-// ASS caption generation + burning via ffmpeg/libass
+// ASS caption generation + burning via ffmpeg/libass.
+// Supports 45+ caption styles, 20 animations, per-style customize,
+// auto hook (viral hook first 3s / headline whole video).
 const { exec } = require('child_process');
 const { promisify } = require('util');
 const execAsync = promisify(exec);
 const fs = require('fs');
 const { getAspectDimensions } = require('./ffmpeg');
-const { resolveCaptionStyle } = require('./captionStyles');
+const { resolveCaptionStyle, applyCustomize, CAPTION_FONTS } = require('./captionStyles');
 
-// Group whisper words into readable caption lines (max ~4 words / 18 chars)
 function groupWords(words, maxWords = 4, maxChars = 18) {
-  const lines = [];
-  let cur = [];
-  let chars = 0;
+  const lines = []; let cur = []; let chars = 0;
   for (const w of words) {
     const word = (w.word || '').trim();
     if (!word) continue;
-    if (cur.length >= maxWords || chars + word.length + 1 > maxChars) {
-      lines.push(cur);
-      cur = [];
-      chars = 0;
+    if (cur.length && (cur.length >= maxWords || chars + word.length + 1 > maxChars)) {
+      lines.push(cur); cur = []; chars = 0;
     }
     cur.push({ word, start: w.start, end: w.end });
     chars += word.length + 1;
@@ -26,125 +23,134 @@ function groupWords(words, maxWords = 4, maxChars = 18) {
   return lines;
 }
 
-// #RRGGBB + opacity(0-100) → ASS colour (&HAABBGGRR, AA 00 = opaque)
 function hexToAss(hex, opacity = 100) {
   const o = Math.min(100, Math.max(0, Number(opacity)));
   const alpha = Math.round(255 - (o / 100) * 255);
   const m = /^#?([0-9a-fA-F]{6})$/.exec(String(hex || '').trim());
   const rgb = m ? m[1] : 'ffffff';
-  const rr = rgb.slice(0, 2);
-  const gg = rgb.slice(2, 4);
-  const bb = rgb.slice(4, 6);
   const a = alpha.toString(16).padStart(2, '0');
-  return `&H${a}${bb}${gg}${rr}`.toUpperCase();
+  return `&H${a}${rgb.slice(4, 6)}${rgb.slice(2, 4)}${rgb.slice(0, 2)}`.toUpperCase();
 }
-
-// Fallback text colour inferred from the chosen caption style name
-function styleFallbackColor(name = '') {
-  const n = String(name).toLowerCase();
-  if (n.includes('yellow') || n.includes('gold')) return '#facc15';
-  if (n.includes('green') || n.includes('lime') || n.includes('neon')) return '#22c55e';
-  if (n.includes('pink')) return '#f472b6';
-  if (n.includes('cyan') || n.includes('teal')) return '#22d3ee';
-  if (n.includes('orange')) return '#fb923c';
-  if (n.includes('red')) return '#ef4444';
-  return '#ffffff';
-}
-
-const clampNum = (v, min, max, fallback) => {
+const clampNum = (v, min, max, fb) => {
   const n = Number(v);
-  return Number.isFinite(n) ? Math.min(max, Math.max(min, n)) : fallback;
+  return Number.isFinite(n) ? Math.min(max, Math.max(min, n)) : fb;
 };
+const fmt = (sec) => {
+  const s = Math.max(0, sec);
+  return `${Math.floor(s / 3600)}:${String(Math.floor((s % 3600) / 60)).padStart(2, '0')}:` +
+    `${String(Math.floor(s % 60)).padStart(2, '0')}.${String(Math.floor((s % 1) * 100)).padStart(2, '0')}`;
+};
+const esc = (s) => String(s).replace(/[{}]/g, '').replace(/\n/g, ' ');
 
-// Build an .ass subtitle file covering only [start, end] (clip-local timing).
-// `style` carries Clip Settings:
-//   { textColor, highlightColor, font, captionSize, captionOpacity, aspectRatio, captionStyle }
+// Entry animation tag for a line (first word step) — 20 animations.
+function entryTag(anim, isFirst, seed = 0) {
+  if (!isFirst && !['breathe', 'baby-earthquake', 'glitch-zoom'].includes(anim)) return '{\\fad(40,30)}';
+  switch (anim) {
+    case 'none': return '';
+    case 'bounce': return '{\\fscy60\\t(0,160,\\fscy115)\\t(160,280,\\fscy100)}';
+    case 'seamless-bounce': return '{\\move(0,24,0,0,0,220)\\fad(60,40)}';
+    case 'pop': return '{\\fscx70\\fscy70\\t(0,140,\\fscx105\\fscy105)\\t(140,220,\\fscx100\\fscy100)}';
+    case 'scale': case 'grow': return '{\\fscx60\\fscy60\\t(0,240,\\fscx100\\fscy100)}';
+    case 'slide-left': return '{\\move(-60,0,0,0,0,220)\\fad(80,40)}';
+    case 'slide-up': return '{\\move(0,40,0,0,0,220)\\fad(80,40)}';
+    case 'soft-landing': return '{\\move(0,-50,0,0,0,320)\\fad(100,40)}';
+    case 'baby-steps': return '{\\move(0,18,0,0,0,180)\\fad(90,40)}';
+    case 'blur-in': case 'blur-switch': return '{\\blur14\\alpha&H80&\\t(0,260,\\blur0\\alpha&H00&)}';
+    case 'focus': return '{\\blur8\\t(0,200,\\blur0)}';
+    case 'breathe': return '{\\fscx96\\fscy96\\t(0,600,\\fscx104\\fscy104)\\t(600,1200,\\fscx96\\fscy96)}';
+    case 'baby-earthquake': return `{\\frz${seed % 2 ? 1.2 : -1.2}\\t(0,90,\\frz${seed % 2 ? -1 : 1})\\t(90,180,\\frz0)}`;
+    case 'glitch-zoom': return '{\\fscx130\\fscy90\\t(0,90,\\fscx100\\fscy100)}';
+    case 'underline': case 'box': case 'highlighter-box': case 'backdrop':
+      return '{\\fad(70,40)}';
+    default: return '{\\fad(90,60)}';
+  }
+}
+
+const SHUFFLE_FONTS = ['Instrument Serif', 'Anton', 'Dancing Script', 'Space Grotesk', 'Playfair Display', 'Fredoka'];
+const SCRAMBLE = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789@#$%';
+const scramble = (word, seed) => word.split('').map((c, i) =>
+  (/[a-z0-9]/i.test(c) ? SCRAMBLE[(seed * 7 + i * 13) % SCRAMBLE.length] : c)).join('');
+
+// style: { textColor, highlightColor, font, captionSize, captionOpacity,
+//   aspectRatio, captionStyle, customize:{font,weight,textColor,case,animation},
+//   autoHook:{ enabled, type:'viral'|'headline', text, showHookOnly } }
 function buildAssFile(destPath, whisperData, start, end, style = {}) {
   const words = Array.isArray(whisperData?.words) ? whisperData.words : [];
   const segments = Array.isArray(whisperData?.segments) ? whisperData.segments : [];
+  const tpl = applyCustomize(resolveCaptionStyle(style.captionStyle), {
+    ...(style.customize || {}),
+    font: style.customize?.font || style.font,
+    textColor: style.customize?.textColor || style.textColor,
+    animation: style.customize?.animation || style.animation,
+    case: style.customize?.case || style.captionCase,
+    weight: style.customize?.weight ?? style.fontWeight,
+  });
+  const clipDur = Math.max(0, end - start);
 
-  const tpl = resolveCaptionStyle(style.captionStyle);
   let events = [];
   if (words.length > 0) {
     const inRange = words.filter((w) => (w.end ?? 0) > start && (w.start ?? 0) < end);
     const lines = groupWords(inRange, tpl ? tpl.per : 4, tpl && tpl.per > 4 ? 42 : 18);
     events = lines.map((line) => ({
       start: Math.max(0, line[0].start - start),
-      end: Math.min(end - start, line[line.length - 1].end - start),
+      end: Math.min(clipDur, line[line.length - 1].end - start),
       text: line.map((l) => l.word).join(' '),
       words: line.map((l) => ({
         word: l.word,
         start: Math.max(0, l.start - start),
-        end: Math.min(end - start, l.end - start),
+        end: Math.min(clipDur, l.end - start),
       })),
     }));
   } else if (segments.length > 0) {
-    // Fallback to segment-level captions, split long segments into 2 lines
     events = segments
       .filter((s) => (s.end ?? 0) > start && (s.start ?? 0) < end)
-      .map((s) => {
-        let t = (s.text || '').trim();
-        let t2 = '';
-        if (t.length > 40) {
-          const mid = Math.floor(t.length / 2);
-          const space = t.lastIndexOf(' ', mid);
-          const cut = space > mid * 0.4 ? space : t.indexOf(' ', mid) === -1 ? mid : t.indexOf(' ', mid);
-          t2 = t.slice(cut).trim();
-          t = t.slice(0, cut).trim();
-        }
-        return { text: t, text2: t2, s: Math.max(0, s.start - start), e: Math.min(end - start, s.end - start) };
-      })
-      .flatMap((s) => {
-        const dur = Math.max(0.3, (s.e - s.s) / (s.text2 ? 2 : 1));
-        const out = [{ start: s.s, end: s.s + dur, text: s.text }];
-        if (s.text2) out.push({ start: s.s + dur, end: s.e, text: s.text2 });
-        return out;
-      });
+      .map((s) => ({ start: Math.max(0, s.start - start), end: Math.min(clipDur, s.end - start), text: (s.text || '').trim() }));
   }
-
-  // Drop empty / zero-duration events
   events = events.filter((e) => e.text && e.end > e.start && e.end - e.start >= 0.08);
 
-  if (events.length === 0) return null;
+  const hook = style.autoHook && style.autoHook.enabled && style.autoHook.text
+    ? style.autoHook : null;
+  if (events.length === 0 && !hook) return null;
+  if (hook && hook.showHookOnly) events = [];
 
-  // ── Resolve style from Clip Settings ────────────────────────────────────────
   const ratio = style.aspectRatio || '9:16';
   const { w: playW, h: playH } = getAspectDimensions(ratio);
   const scale = playH / 1280;
-
   const captionSize = clampNum(style.captionSize, 20, 100, 40);
   const captionOpacity = clampNum(style.captionOpacity, 0, 100, 100);
   const baseFont = String(style.font || (tpl && tpl.font) || 'DejaVu Sans').replace(/[',]/g, ' ').trim() || 'DejaVu Sans';
-  const textColor = style.textColor || (tpl ? '#ffffff' : styleFallbackColor(style.captionStyle));
-  const highlightColor = style.highlightColor || (tpl && tpl.hi) || null;
+  const textColor = style.textColor || (tpl && tpl.text) || '#ffffff';
+  const highlightColor = style.highlightColor || (tpl && tpl.hi) || '#ffd600';
   const highlight2Color = style.highlight2Color || (tpl && tpl.hi2) || highlightColor;
 
   const primary = hexToAss(textColor, captionOpacity);
-  const highlight = highlightColor ? hexToAss(highlightColor, captionOpacity) : null;
-  const highlight2 = highlight2Color ? hexToAss(highlight2Color, captionOpacity) : highlight;
-  // BorderStyle 3 (box/pill): libass paints the box with OutlineColour
+  const highlight = hexToAss(highlightColor, captionOpacity);
+  const highlight2 = hexToAss(highlight2Color, captionOpacity);
+  const boxed = tpl && (tpl.box || tpl.pill || tpl.backdrop || tpl.chip || tpl.bar);
   const outlineCol = tpl && tpl.box ? hexToAss(tpl.hi, 100)
+    : tpl && tpl.chip ? hexToAss('#facc15', 100)
+    : tpl && tpl.bar ? hexToAss('#ffffff', 100)
+    : tpl && tpl.backdrop ? hexToAss('#000000', 78)
     : tpl && tpl.pill ? hexToAss('#000000', 62)
-    : hexToAss('#000000', Math.min(100, captionOpacity));
-  const boxCol = tpl && tpl.box ? hexToAss(tpl.hi, 100) : '&HC8000000';
-  const pillCol = tpl && tpl.pill ? hexToAss('#000000', 62) : '&H7F000000';
+    : hexToAss((tpl && tpl.outline) || '#000000', captionOpacity);
+  const backCol = tpl && tpl.glow ? hexToAss(tpl.hi, 55) : '&H7F000000';
 
   const fontSize = Math.max(12, Math.round(45 * (captionSize / 40) * scale * (tpl && tpl.scale ? tpl.scale : 1)));
-  const fontSizeBox = fontSize + Math.max(1, Math.round(2 * scale));
-  const outline = Math.max(2, Math.round(5 * scale));
+  const outline = tpl && tpl.stroke ? Math.max(1, Math.round(fontSize * tpl.stroke * 0.35)) : Math.max(2, Math.round(5 * scale));
   const captionShadow = clampNum(style.captionShadow, 0, 100, 0);
-  const shadow = Math.max(0, Math.round((captionShadow / 100) * 5 * scale));
+  const shadow = (tpl && tpl.glow ? Math.round(6 * scale)
+    : Math.max(0, Math.round(fontSize * ((tpl && tpl.shadow) || 0.04))))
+    + Math.round((captionShadow / 100) * 5 * scale);
   const marginH = Math.round(60 * (playW / 720));
   const marginV = Math.round(300 * scale);
+  const hookSize = Math.round(fontSize * 0.92);
+  const hookMarginV = Math.round(110 * scale);
 
-  const fmt = (sec) => {
-    const s = Math.max(0, sec);
-    const h = Math.floor(s / 3600);
-    const m = Math.floor((s % 3600) / 60);
-    const sec2 = Math.floor(s % 60);
-    const cs = Math.floor((s % 1) * 100);
-    return `${h}:${String(m).padStart(2, '0')}:${String(sec2).padStart(2, '0')}.${String(cs).padStart(2, '0')}`;
-  };
+  const styleLine = (name, size, align, mv, borderStyle) =>
+    `Style: ${name},${baseFont},${size},${primary},${highlight},${outlineCol},${backCol},` +
+    `${tpl && tpl.bold === false ? 0 : -1},${tpl && tpl.italic ? -1 : 0},${tpl && tpl.underline ? -1 : 0},` +
+    `${tpl && tpl.strike ? -1 : 0},100,100,${tpl && tpl.spacing ? Math.round(size * tpl.spacing) : 2},0,` +
+    `${borderStyle},${outline},${shadow},${align},${marginH},${marginH},${mv},1`;
 
   const header = `[Script Info]
 Title: Snipply Captions
@@ -156,75 +162,128 @@ ScaledBorderAndShadow: yes
 
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: Snipply,${baseFont},${fontSize},${primary},${highlight || primary},${outlineCol},${pillCol},${tpl && tpl.bold === false ? 0 : -1},0,0,0,100,100,${tpl && tpl.spacing ? Math.round(fontSize * tpl.spacing) : 2},0,${tpl && (tpl.box || tpl.pill) ? 3 : 1},${tpl && tpl.stroke ? Math.max(2, Math.round(fontSize * tpl.stroke * 0.35)) : outline},${shadow},2,${marginH},${marginH},${marginV},1
-Style: SnipplyBox,${baseFont},${fontSizeBox},${primary},${highlight || primary},${outlineCol},${boxCol},${tpl && tpl.bold === false ? 0 : -1},0,0,0,100,100,2,0,1,${outline},${shadow},2,${marginH},${marginH},${marginV},1
+${styleLine('Snipply', fontSize, 2, marginV, boxed ? 3 : 1)}
+${styleLine('SnipplyHook', hookSize, 8, hookMarginV, 3)}
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 `;
 
-  const esc = (s) => String(s).replace(/[{}]/g, '').replace(/\n/g, ' ');
   const caseWord = (w) => (tpl && tpl.upper ? w.toUpperCase() : tpl && tpl.lower ? w.toLowerCase() : w);
   const dialogues = [];
-  for (const e of events) {
-    if (tpl && Array.isArray(e.words) && e.words.length) {
-      // One Dialogue step per spoken word: active word gets the template
-      // highlight colour (+ scale pop / box text / karaoke wipe / reveal).
-      e.words.forEach((w, i) => {
-        const stepStart = i === 0 ? e.start : Math.max(e.start, w.start);
-        const stepEnd = i + 1 < e.words.length ? Math.max(stepStart + 0.05, e.words[i + 1].start) : e.end;
-        if (stepEnd <= stepStart) return;
-        const parts = e.words.map((x, j) => {
-          const word = esc(caseWord(x.word));
-          if (tpl.reveal && j > i) return `{\\alpha&HFF&}${word}{\\alpha&H00&}`;
-          if (j === i) {
-            const col = tpl.box ? hexToAss(tpl.boxText || '#000000', captionOpacity) : highlight;
-            const sc = tpl.activeScale ? Math.round(100 * (1 + tpl.activeScale)) : 100;
-            const wipe = tpl.wipe ? `\\kf${Math.max(1, Math.round((w.end - w.start) * 100))}` : '';
-            return `{\\1c${col}&\\fscx${sc}\\fscy${sc}${wipe}}${word}{\\1c${primary}&\\fscx100\\fscy100}`;
-          }
-          if (/^\$?\d/.test(x.word) && highlight2) return `{\\1c${highlight2}&}${word}{\\1c${primary}&}`;
-          if (tpl.dim && j > i) return `{\\alpha&H8C&}${word}{\\alpha&H00&}`;
-          if (tpl.wipe && j < i) return `{\\1c${highlight}&}${word}{\\1c${primary}&}`;
-          return word;
-        });
-        const entry = tpl.entry === 'fade' ? '{\\fad(120,60)}' : tpl.entry === 'pop' && i === 0 ? '{\\fscx80\\fscy80\\t(0,140,\\fscx100\\fscy100)}' : '{\\fad(60,40)}';
-        const tilt = tpl.tilt ? `{\\frz${(dialogues.length % 3) - 1}}` : '';
-        dialogues.push(`Dialogue: 0,${fmt(stepStart)},${fmt(stepEnd)},Snipply,,0,0,0,,${entry}${tilt}${parts.join(' ')}`);
-      });
-    } else {
-      let text = esc(e.text);
-      if (highlight && highlight !== primary) {
-        const parts = text.split(/\s+/);
-        if (parts.length > 1) {
-          text = `{\\1c${highlight}&}${parts[0]}{\\1c${primary}&} ${parts.slice(1).join(' ')}`;
-        }
-      }
-      dialogues.push(`Dialogue: 0,${fmt(e.start)},${fmt(e.end)},SnipplyBox,,0,0,0,,{\\fad(90,90)}${text}`);
-    }
+
+  // ── Auto hook: viral = top first 3s, headline = top whole clip ──
+  if (hook) {
+    const hookEnd = hook.type === 'headline' ? clipDur : Math.min(3, clipDur);
+    const hookText = esc(String(hook.text).slice(0, 90)).toUpperCase();
+    dialogues.push(
+      `Dialogue: 2,${fmt(0)},${fmt(hookEnd)},SnipplyHook,,0,0,0,,` +
+      `{\\fad(150,200)\\fscx85\\fscy85\\t(0,220,\\fscx100\\fscy100)\\1c${hexToAss('#ffffff')}&\\3c${hexToAss('#000000', 80)}&}${hookText}`
+    );
   }
+
+  const isKeyword = (w) => w.length >= 5 || /^\$?\d/.test(w);
+
+  for (const e of events) {
+    if (!tpl || !Array.isArray(e.words) || !e.words.length) {
+      dialogues.push(`Dialogue: 0,${fmt(e.start)},${fmt(e.end)},Snipply,,0,0,0,,{\\fad(90,90)}${esc(e.text)}`);
+      continue;
+    }
+    e.words.forEach((w, i) => {
+      const stepStart = i === 0 ? e.start : Math.max(e.start, w.start);
+      const stepEnd = i + 1 < e.words.length ? Math.max(stepStart + 0.05, e.words[i + 1].start) : e.end;
+      if (stepEnd <= stepStart) return;
+
+      // Typewriter: reveal characters across the whole line duration.
+      if (tpl.effect === 'typewriter') {
+        const full = e.words.map((x) => caseWord(x.word)).join(' ');
+        const total = Math.max(0.1, e.end - e.start);
+        const shown = Math.max(1, Math.round(full.length * ((stepEnd - e.start) / total)));
+        dialogues.push(`Dialogue: 0,${fmt(stepStart)},${fmt(stepEnd)},Snipply,,0,0,0,,${esc(full.slice(0, shown))}▌`);
+        return;
+      }
+      // Decode: scramble active word, resolve in last third of its step.
+      if (tpl.effect === 'decode' && stepEnd - stepStart > 0.18) {
+        const mid = stepStart + (stepEnd - stepStart) * 0.55;
+        const pre = e.words.map((x, j) => esc(caseWord(j === i ? scramble(x.word, i + 1) : x.word))).join(' ');
+        dialogues.push(`Dialogue: 0,${fmt(stepStart)},${fmt(mid)},Snipply,,0,0,0,,{\\1c${highlight}&}${pre}`);
+        const post = e.words.map((x) => esc(caseWord(x.word))).join(' ');
+        dialogues.push(`Dialogue: 0,${fmt(mid)},${fmt(stepEnd)},Snipply,,0,0,0,,${post}`);
+        return;
+      }
+
+      const parts = e.words.map((x, j) => {
+        let word = esc(caseWord(x.word));
+        if (tpl.effect === 'shuffle') {
+          word = `{\\fn${SHUFFLE_FONTS[(j + i) % SHUFFLE_FONTS.length]}}${word}{\\fn${baseFont}}`;
+        }
+        if (tpl.reveal && j > i) return `{\\alpha&HFF&}${word}{\\alpha&H00&}`;
+        if (tpl.effect === 'keyword' && isKeyword(x.word)) {
+          return j === i
+            ? `{\\1c${highlight}&\\3c${primary}&}${word}{\\1c${primary}&\\3c${outlineCol}&}`
+            : `{\\1c${highlight}&}${word}{\\1c${primary}&}`;
+        }
+        if (j === i) {
+          const col = tpl.box || tpl.chip ? hexToAss(tpl.boxText || '#000000', captionOpacity) : highlight;
+          const sc = tpl.activeScale ? Math.round(100 * (1 + tpl.activeScale)) : 100;
+          const wipe = tpl.wipe ? `\\kf${Math.max(1, Math.round((w.end - w.start) * 100))}` : '';
+          const growAnim = tpl.entry === 'grow'
+            ? `\\t(0,${Math.max(60, Math.round((stepEnd - stepStart) * 700))},\\fscx${sc}\\fscy${sc})` : '';
+          const elastic = tpl.effect === 'elastic'
+            ? '\\fscx130\\fscy75\\t(0,160,\\fscx95\\fscy108)\\t(160,300,\\fscx100\\fscy100)' : '';
+          return `{\\1c${col}&\\fscx${tpl.entry === 'grow' ? 100 : sc}\\fscy${tpl.entry === 'grow' ? 100 : sc}${wipe}${growAnim}${elastic}}${word}{\\1c${primary}&\\fscx100\\fscy100}`;
+        }
+        if (tpl.effect === 'gradient') {
+          const cols = ['#ec4899', '#f472b6', '#fb923c', '#facc15', '#ffffff'];
+          return `{\\1c${hexToAss(cols[j % cols.length], captionOpacity)}&}${word}{\\1c${primary}&}`;
+        }
+        if (/^\$?\d/.test(x.word)) return `{\\1c${highlight2}&}${word}{\\1c${primary}&}`;
+        if (tpl.effect === 'focus' && j !== i) return `{\\blur6\\alpha&H60&}${word}{\\blur0\\alpha&H00&}`;
+        if (tpl.effect === 'negative' && j > i) return `{\\alpha&HC0&}${word}{\\alpha&H00&}`;
+        if (tpl.dim && j > i) return `{\\alpha&H8C&}${word}{\\alpha&H00&}`;
+        if (tpl.wipe && j < i) return `{\\1c${highlight}&}${word}{\\1c${primary}&}`;
+        return word;
+      });
+
+      const joiner = tpl.effect === 'stack' ? '\\N' : ' ';
+      const text = parts.join(joiner);
+      const entry = entryTag(tpl.entry || 'pop', i === 0, dialogues.length);
+      const tilt = tpl.tilt ? `{\\frz${(dialogues.length % 3) - 1}}` : '';
+
+      if (tpl.effect === 'glitch') {
+        // RGB-split copies under the main text (approximation of glitch).
+        dialogues.push(`Dialogue: 0,${fmt(stepStart)},${fmt(stepEnd)},Snipply,,0,0,0,,{\\1c${hexToAss('#ff003c')}&\\alpha&H40&\\move(-4,0,-4,0)}${esc(e.words.map((x) => caseWord(x.word)).join(' '))}`);
+        dialogues.push(`Dialogue: 0,${fmt(stepStart)},${fmt(stepEnd)},Snipply,,0,0,0,,{\\1c${hexToAss('#00e5ff')}&\\alpha&H40&\\move(4,0,4,0)}${esc(e.words.map((x) => caseWord(x.word)).join(' '))}`);
+      }
+      if (tpl.effect === 'retro3d') {
+        dialogues.push(`Dialogue: 0,${fmt(stepStart)},${fmt(stepEnd)},Snipply,,0,0,0,,{\\1c${highlight2}&\\move(5,5,5,5)}${esc(e.words.map((x) => caseWord(x.word)).join(' '))}`);
+      }
+      dialogues.push(`Dialogue: 1,${fmt(stepStart)},${fmt(stepEnd)},Snipply,,0,0,0,,${entry}${tilt}${text}`);
+      if (tpl.effect === 'dot') {
+        dialogues.push(`Dialogue: 2,${fmt(stepStart)},${fmt(stepEnd)},Snipply,,0,0,${Math.round(marginV + fontSize * 1.15)},,{\\1c${highlight}&\\fscx70\\fscy70\\move(0,-16,0,0,0,180)}●`);
+      }
+    });
+  }
+
+  // Preserve captionPosition (newer backend feature): place caption lines
+  // (not the top auto-hook) at the user-chosen x/y.
   const position = style.captionPosition;
   const validPosition = position && Number.isFinite(position.x) && Number.isFinite(position.y);
   const coordinate = (n, size) => Math.round(Math.min(0.95, Math.max(0.05, n)) * size);
   const placement = validPosition
-    ? `{\\an5\\pos(${coordinate(position.x, playW)},${coordinate(position.y, playH)})}`
-    : '';
-  const body = dialogues.map(line => placement
-    ? line.replace(/^((?:[^,]*,){9})/, (_, prefix) => prefix + placement)
-    : line).join('\n');
-
+    ? `{\\an5\\pos(${coordinate(position.x, playW)},${coordinate(position.y, playH)})}` : '';
+  const body = dialogues.map((line) => (placement && line.includes(',Snipply,')
+    ? line.replace(/^((?:[^,]*,){9})/, (_, prefix) => prefix + placement) : line)).join('\n');
   fs.writeFileSync(destPath, header + body + '\n', 'utf8');
   return destPath;
 }
 
-// Burn an .ass file into a video
 async function burnCaptions(inputPath, assPath, outputPath) {
   await execAsync(
-    // eslint-disable-next-line max-len
-    `ffmpeg -i "${inputPath}" -vf "ass=${assPath}" -c:v libx264 -preset veryfast -crf 23 -c:a copy -movflags +faststart -threads 1 "${outputPath}" -y`,
+    `ffmpeg -i "${inputPath}" -vf "ass=${assPath}" -c:v libx264 -preset veryfast -crf 23 -c:a copy -movflags +faststart "${outputPath}" -y`,
     { timeout: 10 * 60 * 1000 }
   );
   return outputPath;
 }
 
-module.exports = { buildAssFile, burnCaptions, groupWords };
+module.exports = { buildAssFile, burnCaptions, groupWords, hexToAss, CAPTION_FONTS };
