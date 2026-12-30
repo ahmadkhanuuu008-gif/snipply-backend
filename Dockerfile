@@ -32,7 +32,10 @@ RUN mkdir -p /usr/share/snipply && \
       "https://storage.googleapis.com/mediapipe-models/face_detector/blaze_face_short_range/float16/1/blaze_face_short_range.tflite" \
     || echo "WARN: face model download failed — followFace will use center-crop fallback"
 
-# Caption display fonts from Google Fonts (the 9 styles name these families).
+# Caption display fonts: exact Samsaam template families from Google Fonts
+# (all SIL OFL: Anton, Archivo Black, Barlow Condensed, Bebas Neue, Cause,
+# Inter, Kanit, Lobster Two, Londrina Solid, Montserrat, Oswald, Playfair
+# Display, Poppins) + TeX Gyre Heros OTF below (GUST Font License).
 # Best-effort per URL: a missing family falls back to Noto/DejaVu, never fails.
 RUN mkdir -p /usr/share/fonts/truetype/snipply && \
     cd /usr/share/fonts/truetype/snipply && i=0; \
@@ -54,7 +57,28 @@ RUN mkdir -p /usr/share/fonts/truetype/snipply && \
       "https://raw.githubusercontent.com/google/fonts/main/ofl/fredoka/Fredoka%5Bwdth%2Cwght%5D.ttf" \
       "https://raw.githubusercontent.com/google/fonts/main/ofl/caveat/Caveat%5Bwght%5D.ttf" \
       "https://raw.githubusercontent.com/google/fonts/main/ofl/roboto/Roboto%5Bwdth%2Cwght%5D.ttf" \
+      "https://raw.githubusercontent.com/google/fonts/main/ofl/cause/Cause%5Bwght%5D.ttf" \
+      "https://raw.githubusercontent.com/google/fonts/main/ofl/kanit/Kanit-Bold.ttf" \
+      "https://raw.githubusercontent.com/google/fonts/main/ofl/kanit/Kanit-ExtraBold.ttf" \
+      "https://raw.githubusercontent.com/google/fonts/main/ofl/kanit/Kanit-BoldItalic.ttf" \
+      "https://raw.githubusercontent.com/google/fonts/main/ofl/kanit/Kanit-ExtraBoldItalic.ttf" \
+      "https://raw.githubusercontent.com/google/fonts/main/ofl/barlowcondensed/BarlowCondensed-SemiBold.ttf" \
+      "https://raw.githubusercontent.com/google/fonts/main/ofl/barlowcondensed/BarlowCondensed-Bold.ttf" \
+      "https://raw.githubusercontent.com/google/fonts/main/ofl/lobstertwo/LobsterTwo-Regular.ttf" \
+      "https://raw.githubusercontent.com/google/fonts/main/ofl/lobstertwo/LobsterTwo-Bold.ttf" \
+      "https://raw.githubusercontent.com/google/fonts/main/ofl/lobstertwo/LobsterTwo-BoldItalic.ttf" \
+      "https://raw.githubusercontent.com/google/fonts/main/ofl/londrinasolid/LondrinaSolid-Regular.ttf" \
+      "https://raw.githubusercontent.com/google/fonts/main/ofl/londrinasolid/LondrinaSolid-Black.ttf" \
+      "https://raw.githubusercontent.com/google/fonts/main/ofl/archivo/Archivo%5Bwdth%2Cwght%5D.ttf" \
+      "https://raw.githubusercontent.com/google/fonts/main/ofl/baloo2/Baloo2%5Bwght%5D.ttf" \
+      "https://raw.githubusercontent.com/google/fonts/main/ofl/teko/Teko%5Bwght%5D.ttf" \
+      "https://raw.githubusercontent.com/google/fonts/main/ofl/playfairdisplay/PlayfairDisplay-Italic%5Bwght%5D.ttf" \
+      "https://raw.githubusercontent.com/google/fonts/main/ofl/montserrat/Montserrat-Italic%5Bwght%5D.ttf" \
+      "https://raw.githubusercontent.com/google/fonts/main/ofl/inter/Inter-Italic%5Bopsz%2Cwght%5D.ttf" \
       ; do i=$((i+1)); curl -fsSL --retry 2 -o "style-${i}.ttf" "$u" || { echo "font skip: $u"; rm -f "style-${i}.ttf"; }; done && \
+    for f in texgyreheros-regular texgyreheros-bold texgyreheros-italic texgyreheros-bolditalic; do \
+      curl -fsSL --retry 2 -o "$f.otf" "https://mirrors.ctan.org/fonts/tex-gyre/opentype/$f.otf" \
+        || { echo "font skip: $f"; rm -f "$f.otf"; }; done && \
     fc-cache -f
 
 WORKDIR /app

@@ -262,7 +262,11 @@ function buildAssFile(destPath, whisperData, start, end, style = {}) {
   const captionSize = clampNum(style.captionSize, 10, 40, 20); // 20 = small/medium size
   const captionOpacity = clampNum(style.captionOpacity, 0, 100, 100);
   const requestedFont = String(style.font || (tpl && tpl.font) || 'DejaVu Sans').replace(/[',]/g, ' ').trim() || 'DejaVu Sans';
-  const baseFont = requestedFont === 'Inter ExtraBold' ? 'Inter' : requestedFont; // Inter variable font installed; ASS bold renders ExtraBold weight
+  // Exact template fonts: 'Inter ExtraBold' = Inter 800, 'Cause Black' =
+  // Cause 900 (SIL OFL), 'TeX Gyre Heros' = GUST OTF installed in Dockerfile.
+  // ASS has only a bold flag, so libass/fontconfig picks the heaviest face.
+  const assFont = (f) => f === 'Inter ExtraBold' ? 'Inter' : f === 'Cause Black' ? 'Cause' : f;
+  const baseFont = assFont(requestedFont);
   const textColor = style.textColor || (tpl && tpl.text) || '#ffffff';
   const highlightColor = style.highlightColor || (tpl && tpl.hi) || '#ffd600';
   const highlight2Color = style.highlight2Color || (tpl && tpl.hi2) || highlightColor;
@@ -376,7 +380,7 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
         if (tpl.effect === 'keyword' && isKeyword(x.word)) {
           const ks = tpl.keywordScale ? Math.round(100 * (1 + tpl.keywordScale)) : 100;
           const ka = tpl.keywordScale ? Math.round(100 * (1 + tpl.keywordScale + 0.10)) : 100;
-          const accent = tpl.accentFont ? `\\fn${tpl.accentFont}${tpl.accentItalic ? '\\i1' : ''}` : '';
+          const accent = tpl.accentFont ? `\\fn${assFont(tpl.accentFont)}${tpl.accentFont === 'Cause Black' ? '\\b1' : ''}${tpl.accentItalic ? '\\i1' : ''}` : '';
           const reset = `{\\1c${primary}&\\fscx100\\fscy100\\fn${baseFont}\\i0}`;
           return j === i
             ? `{${accent}${activeTag({ col: highlight, primary, sc: ka, stepMs: (stepEnd - stepStart) * 1000, wordMs: (w.end - w.start) * 1000 })}}${word}${reset}`
