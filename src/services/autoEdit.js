@@ -94,22 +94,23 @@ async function buildPlan(words, duration) {
 
 function buildAss(plan, W, H, duration) {
   const u = W / 720; // unit scale from measured 720-wide reference
-  const giantSize = Math.round(165 * u);
+  const giantSize = Math.round(Math.min(165, 720 * 0.92 / Math.max(4, (plan.giantWord || '').length * 0.60)) * u);
   const head = `[Script Info]\nScriptType: v4.00+\nPlayResX: ${W}\nPlayResY: ${H}\nWrapStyle: 2\nScaledBorderAndShadow: yes\n\n[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\nStyle: AE,Archivo Black,48,${hexToAss('#FFFFFF')},${hexToAss('#FFFFFF')},${hexToAss('#000000')},${hexToAss('#000000', 128)},-1,0,0,0,100,100,0,0,1,0,1,7,0,0,0,1\n\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n`;
   const ev = [];
   const pop = (ms) => `\\fscx55\\fscy55\\alpha&H40&\\t(0,${ms},0.45,\\fscx108\\fscy108\\alpha&H00&)\\t(${ms},${ms + 90},0.7,\\fscx100\\fscy100)`;
   // Lime Pop phrases: reveal word-by-word, layout stable via alpha placeholders.
-  for (const p of plan.phrases) {
+  plan.phrases.forEach((p, pi) => {
     const payoff = p.start >= plan.t.payoffStart;
     const kwWord = p.words[p.keyword].word.replace(/[.!?,]+$/, '');
-    const kwSize = Math.round(Math.max(92, Math.min(165, 720 / Math.max(4, kwWord.length * 0.60))) * u);
+    const kwSize = Math.round(Math.min(165, (W * 0.86) / Math.max(4, kwWord.length * 0.60) / u, Math.max(92, 720 / Math.max(4, kwWord.length * 0.60))) * u);
     const smSize = Math.round(kwSize * 0.42);
     const yBase = H * 0.55;
     const estW = kwWord.length * kwSize * 0.60;
     const x = Math.max(W * 0.06, (W - estW) / 2);
     for (let step = 0; step < p.words.length; step++) {
       const start = p.words[step].start;
-      const end = step + 1 < p.words.length ? p.words[step + 1].start : Math.min(duration, p.end + 0.45);
+      const nextStart = pi + 1 < plan.phrases.length ? plan.phrases[pi + 1].start : duration;
+      const end = step + 1 < p.words.length ? p.words[step + 1].start : Math.min(duration, nextStart, p.end + 0.3);
       if (end <= start) continue;
       const before = p.words.slice(0, p.keyword), kw = p.words[p.keyword], after = p.words.slice(p.keyword + 1);
       const wordTag = (w, idx, isKw) => {
@@ -119,34 +120,42 @@ function buildAss(plan, W, H, duration) {
         if (isKw) return `{\\fs${kwSize}\\1c${hexToAss(LIME)}\\bord${Math.round(2*u)}\\3c${hexToAss(LIME, 170)}\\blur0\\shad0${fresh ? pop(150) : ''}}${esc(title(w.word.replace(/[.!?,]+$/, '')))}{\\r}`;
         return `{\\fs${smSize}\\1c${hexToAss('#FFFFFF')}\\bord0\\blur0\\shad${Math.round(2*u)}${fresh ? pop(130) : ''}}${esc(w.word.toLowerCase())}{\\r}`;
       };
-      if (before.length) ev.push(`Dialogue: 2,${fmt(start)},${fmt(end)},AE,,0,0,0,,{\\an4\\pos(${Math.round(x)},${Math.round(yBase - kwSize * 0.72)})}${before.map((w, i) => wordTag(w, i, false)).join(' ')}`);
+      if (before.length) ev.push(`Dialogue: 2,${fmt(start)},${fmt(end)},AE,,0,0,0,,{\\an4\\pos(${Math.round(x)},${Math.round(yBase - kwSize * 0.98)})}${before.map((w, i) => wordTag(w, i, false)).join(' ')}`);
       ev.push(`Dialogue: 2,${fmt(start)},${fmt(end)},AE,,0,0,0,,{\\an4\\pos(${Math.round(x)},${Math.round(yBase)})}${wordTag(kw, p.keyword, true)}`);
-      if (after.length) ev.push(`Dialogue: 2,${fmt(start)},${fmt(end)},AE,,0,0,0,,{\\an4\\pos(${Math.round(x + estW * 0.45)},${Math.round(yBase + kwSize * 0.72)})}${after.map((w, i) => wordTag(w, p.keyword + 1 + i, false)).join(' ')}`);
+      if (after.length) ev.push(`Dialogue: 2,${fmt(start)},${fmt(end)},AE,,0,0,0,,{\\an4\\pos(${Math.round(x + estW * 0.45)},${Math.round(yBase + kwSize * 0.80)})}${after.map((w, i) => wordTag(w, p.keyword + 1 + i, false)).join(' ')}`);
     }
-  }
+  });
   const { t } = plan; const u2 = W / 720;
   // Giant word at glitch (top, huge lime, behind-head look = top layer text)
-  if (plan.giantWord) ev.push(`Dialogue: 1,${fmt(t.glitch)},${fmt(Math.min(duration, t.circleStart))},AE,,0,0,0,,{\\an8\\pos(${Math.round(W/2)},${Math.round(H*0.10)})\\fs${giantSize}\\1c${hexToAss(LIME)}\\bord${Math.round(3*u)}\\3c${hexToAss(LIME,100)}\\blur0${pop(180)}}${esc(plan.giantWord)}`);
+  if (plan.giantWord) ev.push(`Dialogue: 1,${fmt(t.glitch)},${fmt(Math.min(duration, t.circleStart))},AE,,0,0,0,,{\\an8\\pos(${Math.round(W/2)},${Math.round(H*0.16)})\\fs${giantSize}\\1c${hexToAss(LIME)}\\bord${Math.round(3*u)}\\3c${hexToAss(LIME,100)}\\blur0${pop(180)}}${esc(plan.giantWord)}`);
   // Circle outline
   const cx = W / 2, cy = H * 0.405, r = W * 0.29, k = 0.5523 * r;
   const circle = `m 0 ${r} b 0 ${r-k} ${r-k} 0 ${r} 0 b ${r+k} 0 ${2*r} ${r-k} ${2*r} ${r} b ${2*r} ${r+k} ${r+k} ${2*r} ${r} ${2*r} b ${r-k} ${2*r} 0 ${r+k} 0 ${r}`;
   ev.push(`Dialogue: 3,${fmt(t.circleStart)},${fmt(t.circleEnd)},AE,,0,0,0,,{\\an7\\pos(${Math.round(cx-r)},${Math.round(cy-r)})\\p1\\bord${Math.max(2,Math.round(3*u))}\\3c${hexToAss('#FFE9C4')}\\1a&HFF&\\shad0}${circle}{\\p0}`);
   // REC corners + label
   const ix = W * 0.069, iy = H * 0.068, L = W * 0.076;
-  const bw2 = Math.max(2, Math.round(2*u)), bh2 = Math.round(H*0.86);
-  const rect = (x,y,w,h) => `m ${x} ${y} l ${x+w} ${y} l ${x+w} ${y+h} l ${x} ${y+h}`;
-  const corners = [rect(0,0,L,bw2),rect(0,0,bw2,L),rect(W-L,0,L,bw2),rect(W-bw2,0,bw2,L),
-    rect(0,bh2-bw2,L,bw2),rect(0,bh2-L,bw2,L),rect(W-L,bh2-bw2,L,bw2),rect(W-bw2,bh2-L,bw2,L)].join(' ');
+  const bw2 = Math.max(2, Math.round(2*u));
+  const fw = Math.round(W - 2 * ix), fh = Math.round(H * 0.86 - iy); // inset frame size
+  const rect = (x,y,w,h) => `m ${Math.round(x)} ${Math.round(y)} l ${Math.round(x+w)} ${Math.round(y)} l ${Math.round(x+w)} ${Math.round(y+h)} l ${Math.round(x)} ${Math.round(y+h)}`;
+  const corners = [rect(0,0,L,bw2),rect(0,0,bw2,L),rect(fw-L,0,L,bw2),rect(fw-bw2,0,bw2,L),
+    rect(0,fh-bw2,L,bw2),rect(0,fh-L,bw2,L),rect(fw-L,fh-bw2,L,bw2),rect(fw-bw2,fh-L,bw2,L)].join(' ');
   ev.push(`Dialogue: 3,${fmt(t.recStart)},${fmt(t.payoffStart)},AE,,0,0,0,,{\\an7\\pos(${Math.round(ix)},${Math.round(iy)})\\p1\\bord${Math.max(2,Math.round(3*u))}\\3c${hexToAss('#FFFFFF',40)}\\1a&HFF&\\shad0}${corners}{\\p0}`);
-  ev.push(`Dialogue: 3,${fmt(t.recStart)},${fmt(t.payoffStart)},AE,,0,0,0,,{\\an7\\pos(${Math.round(ix + L + 8*u)},${Math.round(iy)})\\fs${Math.round(20*u)}\\1c${hexToAss('#FFFFFF')}\\bord0\\shad0}{\\1c${hexToAss('#FF2A2A')}}●{\\r} REC`);
+  ev.push(`Dialogue: 3,${fmt(t.recStart)},${fmt(t.payoffStart)},AE,,0,0,0,,{\\an7\\pos(${Math.round(ix + 8*u)},${Math.round(iy + L + 12*u)})\\fs${Math.round(20*u)}\\1c${hexToAss('#FFFFFF')}\\bord0\\shad0}{\\1c${hexToAss('#FF2A2A')}}●{\\r} REC`);
   // Red warning bars stacking
   plan.pains.forEach((pain, i) => {
-    const bw = W * 0.644, bh = H * 0.086, bx = (W - bw) / 2, by = H * (0.522 + i * 0.109);
+    const bw = W * 0.644, bh = H * 0.070, bx = (W - bw) / 2, by = H * (0.63 + i * 0.085);
     const end = t.payoffStart;
     ev.push(`Dialogue: 3,${fmt(pain.start)},${fmt(end)},AE,,0,0,0,,{\\an7\\pos(${Math.round(bx)},${Math.round(by)})\\p1\\bord0\\1c${hexToAss('#3E030D',10)}\\shad0\\fad(120,0)}m 0 0 l ${Math.round(bw)} 0 l ${Math.round(bw)} ${Math.round(bh)} l 0 ${Math.round(bh)}{\\p0}`);
     const icon = i === 0 ? '⚠' : '✕';
-    ev.push(`Dialogue: 4,${fmt(pain.start)},${fmt(end)},AE,,0,0,0,,{\\an4\\pos(${Math.round(bx + 18*u)},${Math.round(by + bh/2)})\\fs${Math.round(42*u)}\\1c${hexToAss('#FFFFFF')}\\bord0\\shad0\\fad(120,0)}${icon}  ${esc(pain.text)}`);
+    ev.push(`Dialogue: 4,${fmt(pain.start)},${fmt(end)},AE,,0,0,0,,{\\an4\\pos(${Math.round(bx + 18*u)},${Math.round(by + bh/2)})\\fs${Math.round(Math.min(42, (bw / Math.max(8, pain.text.length)) / 0.62) * u)}\\1c${hexToAss('#FFFFFF')}\\bord0\\shad0\\fad(120,0)}${icon}  ${esc(pain.text)}`);
   });
+  // Payoff: big lime end keyword, like the preview's final VIRAL-style word.
+  const lastPhrase = plan.phrases[plan.phrases.length - 1];
+  if (lastPhrase) {
+    const payoffWord = lastPhrase.words[lastPhrase.keyword].word.replace(/[.!?,]+$/, '');
+    const payoffSize = Math.round(Math.max(110, Math.min(190, 720 / Math.max(4, payoffWord.length * 0.58))) * u);
+    ev.push(`Dialogue: 4,${fmt(t.payoffStart)},${fmt(duration)},AE,,0,0,0,,{\\an5\\pos(${Math.round(W/2)},${Math.round(H*0.79)})\\fs${payoffSize}\\1c${hexToAss(LIME)}\\bord${Math.round(3*u)}\\3c${hexToAss(LIME,120)}\\blur0${pop(170)}}${esc(title(payoffWord))}`);
+  }
   return head + ev.join('\n') + '\n';
 }
 
@@ -178,7 +187,8 @@ async function renderAutoEdit({ inputPath, outputPath, words, duration, exportSi
   // Circle segment: fg circle-masked zoom over darkened bg
   const r = Math.round(W * 0.29), cx = W / 2, cy = Math.round(H * 0.405);
   const vf = [
-    `[0:v]scale=${Math.round(W*1.5)}:${Math.round(H*1.5)}:force_original_aspect_ratio=increase,crop=${Math.round(W*1.5)}:${Math.round(H*1.5)},zoompan=z='${zoomExpr(plan, duration)}':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=1:s=${W}x${H}:fps=30,${grade},${glitch},split=2[base][fg]`,
+    `[0:v]scale=${Math.round(W*1.5)}:${Math.round(H*1.5)}:force_original_aspect_ratio=increase,crop=${Math.round(W*1.5)}:${Math.round(H*1.5)},zoompan=z='${zoomExpr(plan, duration)}':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=1:s=${W}x${H}:fps=30,${grade},${glitch},split=2[base0][fg]`,
+    `[base0]eq=brightness=-0.28:saturation=0.7:enable='between(t,${t.circleStart.toFixed(2)},${t.circleEnd.toFixed(2)})'[base]`,
     `[fg]crop=${r*2}:${r*2}:${Math.round(cx-r)}:${Math.round(cy-r)},format=rgba,geq=r='r(X,Y)':g='g(X,Y)':b='b(X,Y)':a='if(lte(pow(X-${r},2)+pow(Y-${r},2),pow(${r},2)),255,0)':enable='between(t,${t.circleStart.toFixed(2)},${t.circleEnd.toFixed(2)})'[circ]`,
     `[base][circ]overlay=${Math.round(cx-r)}:${Math.round(cy-r)}:enable='between(t,${t.circleStart.toFixed(2)},${t.circleEnd.toFixed(2)})'[v1]`,
     `[v1]ass=${assPath.replace(/\\/g, '/').replace(/:/g, '\\:')}[vout]`,

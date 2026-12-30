@@ -1,5 +1,5 @@
 // ASS caption generation + burning via ffmpeg/libass.
-// Supports 45+ caption styles, 20 animations, per-style customize,
+// Supports 100+ caption styles, the 56 watched animations, customize,
 // auto hook (viral hook first 3s / headline whole video).
 const { exec } = require('child_process');
 const { promisify } = require('util');
@@ -43,70 +43,143 @@ const fmt = (sec) => {
 };
 const esc = (s) => String(s).replace(/[{}]/g, '').replace(/\n/g, ' ');
 
-// Entry animation tag — smooth eased approximations (clean-room).
-// ASS notes that matter for smoothness/accuracy:
-//  * \move() takes ABSOLUTE PlayRes coordinates, not relative offsets.
-//    The old tags used \move(-60,0,0,0), which flew the caption in from
-//    the top-left corner. Moves are now computed around the caption centre.
-//  * \t(t1,t2,accel,tags): accel < 1 = ease-out (fast start, soft landing),
-//    accel > 1 = ease-in. Plain \t is linear and looks stepped/mechanical.
-//  * The line-entry animation runs ONCE, on the first word of the line.
-//    Later word steps get no \fad (that flickered the whole line on every
-//    spoken word); instead the active word itself transitions smoothly
-//    (see activeTag below), exactly one highlighted word at a time.
+// Entry animation tag — the 56 animations watched in Samsaam's editor
+// 2026-12-30, recreated clean-room from the visible motion (panel order in
+// captionStyles.js). Each one moves differently: direction, distance,
+// scale, fade/blur, rotation and easing follow the watched spec, not one
+// generic motion renamed. ASS/libass limits, honestly: no true spring
+// physics (eased overshoot keyframes approximate it), blur is libass
+// gaussian blur, and a single word/letter cannot be \move-d inside a line
+// (per-letter entrances use staggered scale/alpha/rotation per letter).
+//  * \move() takes ABSOLUTE PlayRes coordinates around the caption centre.
+//  * \t(t1,t2,accel,tags): accel < 1 = ease-out, > 1 = ease-in.
+//  * Line entry runs ONCE on the first word step; later steps animate the
+//    spoken word itself (activeAnimExtra / letterSplit below), exactly one
+//    highlighted word at a time with a smooth handover.
+const LETTER_ANIMS = new Set(['letters-rise-up', 'letters-drop-in', 'letters-spring',
+  'letters-flip-up', 'letters-glide-in', 'letters-rise-strong', 'letter-rush',
+  'letter-rush-pop', 'letter-glide', 'letter-rise', 'slide-left-by-character',
+  'wave', 'construct-pop', 'typewriter-wipe']);
+
 function entryTag(anim, isFirst, seed = 0, cx = 360, cy = 900) {
   if (!isFirst) return '';
   const mv = (dx, dy, ms) => `\\move(${Math.round(cx + dx)},${Math.round(cy + dy)},${Math.round(cx)},${Math.round(cy)},0,${ms})`;
+  const pop = (from, over, ms) => `{\\fscx${from}\\fscy${from}\\alpha&H70&\\t(0,${ms},0.5,\\fscx${over}\\fscy${over}\\alpha&H00&)\\t(${ms},${ms + 100},0.7,\\fscx100\\fscy100)}`;
+  const blur = (b, ms, extra = '') => `{\\blur${b}\\alpha&H80&${extra}\\t(0,${ms},0.5,\\blur0\\alpha&H00&)}`;
   switch (anim) {
+    // ── Letter animations (line-level part; letters stagger per word) ──
+    case 'letters-rise-up': return `{${mv(0, 30, 240)}\\fad(60,0)}`;
+    case 'letters-drop-in': return `{${mv(0, -38, 220)}\\fad(60,0)}`;
+    case 'letters-spring': return `{${mv(0, 34, 200)}\\fscy82\\t(200,330,0.55,\\fscy108)\\t(330,430,0.7,\\fscy100)\\fad(50,0)}`;
+    case 'letters-flip-up': return '{\\frx72\\alpha&H60&\\t(0,260,0.5,\\frx0\\alpha&H00&)}';
+    case 'letters-glide-in': return `{${mv(58, 0, 300)}\\fad(80,0)}`;
+    case 'letters-rise-strong': return `{${mv(0, 58, 280)}\\fad(60,0)}`;
+    // ── Main list ──
     case 'none': return '';
-    case 'bounce': return '{\\fscy62\\t(0,150,0.55,\\fscy114)\\t(150,270,0.7,\\fscy100)}';
-    case 'seamless-bounce': return `{${mv(0, 26, 240)}\\fad(50,0)}`;
-    case 'pop': return '{\\fscx68\\fscy68\\alpha&H70&\\t(0,130,0.5,\\fscx106\\fscy106\\alpha&H00&)\\t(130,220,0.7,\\fscx100\\fscy100)}';
-    case 'scale': case 'grow': return '{\\fscx62\\fscy62\\alpha&H60&\\t(0,240,0.45,\\fscx100\\fscy100\\alpha&H00&)}';
-    case 'slide-left': return `{${mv(-64, 0, 230)}\\fad(70,0)}`;
-    case 'slide-up': return `{${mv(0, 42, 230)}\\fad(70,0)}`;
-    case 'soft-landing': return `{${mv(0, -52, 330)}\\fad(90,0)}`;
-    case 'baby-steps': return `{${mv(0, 18, 200)}\\fad(80,0)}`;
-    case 'blur-in': case 'blur-switch': return '{\\blur13\\alpha&H80&\\t(0,260,0.5,\\blur0\\alpha&H00&)}';
-    case 'focus': return '{\\blur8\\alpha&H50&\\t(0,210,0.5,\\blur0\\alpha&H00&)}';
-    case 'breathe': return '{\\fscx96\\fscy96\\t(0,650,1.6,\\fscx104\\fscy104)\\t(650,1300,1.6,\\fscx98\\fscy98)}';
-    case 'baby-earthquake': return `{\\frz${seed % 2 ? 1.2 : -1.2}\\t(0,90,0.8,\\frz${seed % 2 ? -1 : 1})\\t(90,190,0.6,\\frz0)}`;
-    case 'glitch-zoom': return '{\\fscx128\\fscy92\\t(0,100,0.5,\\fscx100\\fscy100)}';
-    case 'underline': case 'box': case 'highlighter-box': case 'backdrop':
-      return '{\\fad(60,0)}';
-    case 'letter-rise': case 'rise': return `{${mv(0, 28, 250)}\\fad(80,0)}`;
-    case 'letter-drop': case 'bounce-down': return `{${mv(0, -36, 210)}\\fad(60,0)}`;
-    case 'letter-spring': case 'bouncy-reveal': case 'elastic': return '{\\fscx72\\fscy72\\t(0,145,0.5,\\fscx108\\fscy108)\\t(145,300,0.7,\\fscx100\\fscy100)\\fad(50,0)}';
-    case 'letter-flip': return '{\\fscx18\\t(0,230,0.5,\\fscx100)\\fad(70,0)}';
-    case 'letter-glide': case 'drift': case 'sweep': return `{${mv(-36, 0, 270)}\\fad(90,0)}`;
-    case 'bounce-left': return `{${mv(-46, 0, 210)}\\fad(60,0)}`;
-    case 'bounce-right': return `{${mv(46, 0, 210)}\\fad(60,0)}`;
-    case 'settle': case 'focus-settle': return '{\\blur6\\fscx105\\fscy105\\t(0,270,0.5,\\blur0\\fscx100\\fscy100)\\fad(80,0)}';
-    case 'launch': case 'letter-rush': return '{\\fscx60\\fscy60\\t(0,115,0.5,\\fscx112\\fscy112)\\t(115,240,0.7,\\fscx100\\fscy100)}';
-    case 'blur-fade': case 'blur-reveal': case 'blur-unfold': case 'blur-lift': case 'fade':
-      return '{\\blur12\\alpha&H90&\\t(0,310,0.5,\\blur0\\alpha&H00&)}';
-    case 'bouncy-drop': return `{${mv(0, -64, 260)}\\fad(40,0)\\fscy86\\t(200,320,0.6,\\fscy104)\\t(320,430,0.7,\\fscy100)}`;
-    case 'word-by-word': return '{\\fad(70,0)\\fscx92\\fscy92\\t(0,190,0.5,\\fscx100\\fscy100)}';
-    case 'wheel': return '{\\frz-14\\fscx80\\fscy80\\alpha&H60&\\t(0,300,0.45,\\frz0\\fscx100\\fscy100\\alpha&H00&)}';
-    case 'slide-down': return `{${mv(0, -48, 260)}\\fad(70,0)}`;
-    case 'bounce-left-in': return `{${mv(-72, 0, 300)}\\fad(50,0)\\fscx94\\t(240,360,0.6,\\fscx103)\\t(360,460,0.7,\\fscx100)}`;
-    case 'bounce-right-in': return `{${mv(72, 0, 300)}\\fad(50,0)\\fscx94\\t(240,360,0.6,\\fscx103)\\t(360,460,0.7,\\fscx100)}`;
-    case 'reveal': return '{\\clip(0,0,9999,0)\\t(0,300,0.5,\\clip(0,0,9999,9999))\\fad(60,0)}';
-    case 'fade-down': return `{${mv(0, -30, 300)}\\fad(160,0)}`;
-    case 'blur': case 'blur-word': return '{\\blur16\\alpha&H70&\\fscx94\\fscy94\\t(0,300,0.5,\\blur0\\alpha&H00&\\fscx100\\fscy100)}';
-    case 'hop': return `{\\move(${Math.round(cx)},${Math.round(cy + 22)},${Math.round(cx)},${Math.round(cy - 10)},0,170)\\fad(40,0)\\fscy90\\t(170,300,0.6,\\fscy100)}`;
-    case 'slide-right': return `{${mv(-56, 0, 260)}\\fad(70,0)}`;
-    case 'slide-upward': return `{${mv(0, 48, 260)}\\fad(70,0)}`;
-    case 'random': return seed % 3 === 0
-      ? '{\\frz-6\\fscx76\\fscy76\\t(0,260,0.45,\\frz0\\fscx104\\fscy104)\\t(260,380,0.7,\\fscx100\\fscy100)}'
-      : seed % 3 === 1
-        ? `{${mv(-58, -24, 270)}\\fad(50,0)}`
-        : '{\\blur10\\fscx122\\fscy88\\t(0,260,0.5,\\blur0\\fscx100\\fscy100)}';
-    case 'flicker': return '{\\alpha&H60&\\t(0,70,0.7,\\alpha&H00&)\\t(70,130,0.7,\\alpha&H38&)\\t(130,220,0.6,\\alpha&H00&)}';
-    case 'wave': return `{\\move(${Math.round(cx)},${Math.round(cy + 14)},${Math.round(cx)},${Math.round(cy - 4)},0,200)\\fad(70,0)}`;
-    case 'typewriter-wipe': return '{\\clip(0,0,0,9999)\\t(0,290,0.6,\\clip(0,0,9999,9999))\\fad(40,0)}';
-    default: return '{\\fad(80,0)}';
+    case 'appear': return '{\\fad(45,0)}'; // quicker/subtler than Fade In
+    case 'word-by-word': return '{\\fad(70,0)\\fscx94\\fscy94\\t(0,170,0.5,\\fscx100\\fscy100)}';
+    case 'pop': return pop(52, 112, 120); // fastest scale entrance, snap overshoot
+    case 'settle-up': return `{${mv(0, 20, 300)}\\fad(90,0)}`; // short rise, soft settle, no bounce
+    case 'bouncy-reveal': return '{\\fscx64\\fscy64\\alpha&H60&\\t(0,190,0.5,\\fscx108\\fscy108\\alpha&H00&)\\t(190,330,0.65,\\fscx96\\fscy96)\\t(330,450,0.7,\\fscx100\\fscy100)}'; // softer/longer than Pop (bounce strength 50)
+    case 'bounce-left': return `{${mv(-64, 0, 250)}\\fscx92\\t(220,340,0.6,\\fscx104)\\t(340,440,0.7,\\fscx100)\\fad(50,0)}`;
+    case 'bounce-right': return `{${mv(64, 0, 210)}\\fscx92\\t(190,300,0.6,\\fscx104)\\t(300,390,0.7,\\fscx100)\\fad(50,0)}`; // faster than from-left
+    case 'bounce-down': return `{${mv(0, -56, 230)}\\fscy84\\t(210,330,0.6,\\fscy106)\\t(330,430,0.7,\\fscy100)\\fad(45,0)}`;
+    case 'bounce': return '{\\fscy58\\t(0,150,0.55,\\fscy116)\\t(150,240,0.7,\\fscy94)\\t(240,340,0.65,\\fscy100)}';
+    case 'rise': return `{${mv(0, 44, 320)}\\fad(90,0)}`; // smooth, no bounce
+    case 'slide-up': return `{${mv(0, 34, 200)}\\fad(60,0)}`; // quick short slide
+    case 'slide-down': return `{${mv(0, -44, 240)}\\fad(70,0)}`;
+    case 'slide-in-right': return `{${mv(72, 0, 260)}\\fad(70,0)}`;
+    case 'slide-up-words': return `{${mv(0, 40, 260)}\\fad(70,0)}`;
+    case 'settle-down': return `{${mv(0, -20, 300)}\\fad(90,0)}`; // mirror of Settle Up
+    case 'drift-glide': return `{${mv(-42, 22, 420)}\\fad(130,0)}`; // slow floaty diagonal
+    case 'sweep-rise': return `{${mv(0, 26, 150)}\\fad(40,0)}`; // fast swift sweep
+    case 'launch-up': return `{${mv(0, 78, 190)}\\fscx88\\fscy88\\t(0,190,0.45,\\fscx104\\fscy104)\\t(190,300,0.7,\\fscx100\\fscy100)\\fad(40,0)}`; // farther burst than Sweep
+    case 'scale-up': return '{\\fscx58\\fscy58\\alpha&H50&\\t(0,280,0.45,\\fscx100\\fscy100\\alpha&H00&)}'; // grow, no bounce
+    case 'scale-down': return '{\\fscx146\\fscy146\\alpha&H40&\\t(0,280,0.45,\\fscx100\\fscy100\\alpha&H00&)}'; // shrink to final
+    case 'construct-pop': return '{\\frz-4\\fscx46\\fscy46\\alpha&H60&\\t(0,140,0.5,\\frz1\\fscx110\\fscy110\\alpha&H00&)\\t(140,260,0.7,\\frz0\\fscx100\\fscy100)}';
+    case 'blur-fade': return blur(7, 300);
+    case 'blur-in': return blur(12, 270);
+    case 'blur-reveal-words': return blur(9, 280);
+    case 'blur-reveal-random': return blur(9, 300); // out-of-order reveal is per word (see parts)
+    case 'blur-unfold': return '{\\blur10\\fscx52\\alpha&H70&\\t(0,320,0.5,\\blur0\\fscx100\\alpha&H00&)}'; // expanding reveal
+    case 'blur-lift': return `{${mv(0, 36, 300)}\\blur10\\alpha&H70&\\t(0,300,0.5,\\blur0\\alpha&H00&)}`;
+    case 'focus-settle': return '{\\blur5\\fscx107\\fscy107\\alpha&H40&\\t(0,300,0.5,\\blur0\\fscx100\\fscy100\\alpha&H00&)}'; // camera-focus settle
+    case 'word-rise-blur': return `{${mv(0, 46, 290)}\\blur11\\alpha&H70&\\t(0,290,0.5,\\blur0\\alpha&H00&)}`;
+    case 'letter-rush': return `{${mv(-66, 0, 200)}\\fad(40,0)}`;
+    case 'letter-rush-pop': return `{${mv(-52, 0, 180)}\\fscx78\\fscy78\\t(0,180,0.5,\\fscx106\\fscy106)\\t(180,290,0.7,\\fscx100\\fscy100)\\fad(40,0)}`;
+    case 'letter-glide': return `{${mv(-44, 0, 340)}\\fad(100,0)}`; // gentler than Rush
+    case 'letter-rise': return `{${mv(0, 32, 270)}\\fad(70,0)}`;
+    case 'flicker-in': return '{\\alpha&HFF&\\t(0,45,0.7,\\alpha&H00&)\\t(45,90,0.7,\\alpha&HC0&)\\t(90,140,0.7,\\alpha&H00&)\\t(140,185,0.7,\\alpha&H70&)\\t(185,260,0.6,\\alpha&H00&)}';
+    // ── New animations ──
+    case 'fade-in': return '{\\fad(240,0)}'; // clean slow fade, slower than Appear
+    case 'drop-in': return `{${mv(0, -62, 240)}\\fscy90\\t(220,320,0.6,\\fscy103)\\t(320,410,0.7,\\fscy100)\\fad(40,0)}`;
+    case 'slide-up-new': return `{${mv(0, 46, 270)}\\fad(90,0)}`; // same family as Slide Up, a touch longer/softer
+    case 'fade-and-scale': return '{\\fscx80\\fscy80\\alpha&HFF&\\t(0,300,0.5,\\fscx100\\fscy100\\alpha&H00&)}';
+    case 'bounce-in': return `{${mv(0, -34, 210)}\\fscx70\\fscy70\\t(0,210,0.5,\\fscx110\\fscy110)\\t(210,320,0.65,\\fscx96\\fscy96)\\t(320,430,0.7,\\fscx100\\fscy100)\\fad(40,0)}`;
+    case 'elastic': return '{\\fscx58\\fscy118\\t(0,150,0.5,\\fscx122\\fscy84)\\t(150,260,0.65,\\fscx92\\fscy106)\\t(260,380,0.65,\\fscx104\\fscy98)\\t(380,480,0.7,\\fscx100\\fscy100)}';
+    case 'highlight': return '{\\fad(60,0)}'; // emphasis lives on the spoken word
+    case 'blur-and-sharpen': return '{\\blur16\\fscx106\\fscy106\\alpha&H60&\\t(0,340,0.5,\\blur0\\fscx100\\fscy100\\alpha&H00&)}'; // strong focus pull
+    case 'wave': return `{${mv(0, 16, 240)}\\fad(70,0)}`; // per-letter wave on the spoken word
+    case 'slide-in-from-left': return `{${mv(-78, 0, 270)}\\fad(70,0)}`;
+    case 'color-transition': return '{\\fad(80,0)}'; // colour shift lives on the spoken word
+    case 'pulsing-dot': return '{\\fad(60,0)}'; // continuous pulse on the spoken word
+    case 'typewriter-wipe': return '{\\clip(0,0,0,9999)\\t(0,320,0.6,\\clip(0,0,9999,9999))\\fad(40,0)}';
+    case 'slide-left-by-character': return `{${mv(52, 0, 280)}\\fad(70,0)}`;
+    case 'slide-up-by-word': return `{${mv(0, 38, 290)}\\fad(80,0)}`;
+    default: return pop(60, 108, 130); // removed/unknown animation -> Pop
   }
+}
+
+// Spoken-word extra motion for non-letter animations (blur/flicker/glow
+// ride alongside the colour+scale handover in activeTag).
+function activeAnimExtra(anim) {
+  switch (anim) {
+    case 'blur-fade': return '\\blur6\\t(0,220,0.5,\\blur0)';
+    case 'blur-in': case 'blur-reveal-words': case 'blur-reveal-random':
+      return '\\blur9\\t(0,230,0.5,\\blur0)';
+    case 'blur-unfold': return '\\blur8\\t(0,240,0.5,\\blur0)';
+    case 'blur-lift': case 'word-rise-blur': return '\\blur10\\t(0,240,0.5,\\blur0)';
+    case 'focus-settle': return '\\blur4\\t(0,240,0.5,\\blur0)';
+    case 'blur-and-sharpen': return '\\blur14\\t(0,280,0.5,\\blur0)';
+    case 'flicker-in': return '\\alpha&HC0&\\t(0,40,0.7,\\alpha&H00&)\\t(40,85,0.7,\\alpha&H80&)\\t(85,150,0.6,\\alpha&H00&)';
+    case 'appear': return '\\alpha&H90&\\t(0,60,0.6,\\alpha&H00&)';
+    case 'fade-in': return '\\alpha&HFF&\\t(0,200,0.55,\\alpha&H00&)';
+    case 'fade-and-scale': return '\\alpha&H80&\\t(0,220,0.5,\\alpha&H00&)';
+    default: return '';
+  }
+}
+
+// Per-letter entrance for the spoken word: letters stagger left-to-right
+// with the animation's own motion (scale/alpha/rotation — ASS cannot move
+// one letter inside a line, so vertical/horizontal travel is approximated
+// with the matching squash/stretch, reported honestly).
+function letterSplit(word, anim, col, primary) {
+  const chars = [...word];
+  const stagger = { 'letter-rush': 22, 'letter-rush-pop': 26, 'construct-pop': 30,
+    'letters-glide-in': 38, 'letter-glide': 48, 'typewriter-wipe': 48,
+    'slide-left-by-character': 42, 'wave': 55 }[anim] || 36;
+  return chars.map((ch, li) => {
+    const d = li * stagger;
+    let tag;
+    switch (anim) {
+      case 'letters-rise-up': tag = `\\alpha&HFF&\\fscy62\\t(${d},${d + 150},0.5,\\alpha&H00&\\fscy100)`; break;
+      case 'letters-rise-strong': tag = `\\alpha&HFF&\\fscy38\\t(${d},${d + 200},0.5,\\alpha&H00&\\fscy100)`; break;
+      case 'letters-drop-in': tag = `\\alpha&HFF&\\fscy138\\t(${d},${d + 170},0.55,\\alpha&H00&\\fscy100)`; break;
+      case 'letters-spring': tag = `\\alpha&HFF&\\fscx64\\fscy64\\frz${li % 2 ? 5 : -5}\\t(${d},${d + 150},0.5,\\alpha&H00&\\fscx114\\fscy114\\frz${li % 2 ? -2 : 2})\\t(${d + 150},${d + 280},0.65,\\fscx100\\fscy100\\frz0)`; break;
+      case 'letters-flip-up': tag = `\\alpha&HFF&\\frx84\\t(${d},${d + 210},0.5,\\alpha&H00&\\frx0)`; break;
+      case 'letters-glide-in': tag = `\\alpha&HFF&\\fscx34\\t(${d},${d + 220},0.5,\\alpha&H00&\\fscx100)`; break;
+      case 'letter-rush': tag = `\\alpha&HFF&\\fscx26\\t(${d},${d + 130},0.5,\\alpha&H00&\\fscx100)`; break;
+      case 'letter-rush-pop': tag = `\\alpha&HFF&\\fscx40\\fscy40\\t(${d},${d + 120},0.5,\\alpha&H00&\\fscx118\\fscy118)\\t(${d + 120},${d + 220},0.65,\\fscx100\\fscy100)`; break;
+      case 'letter-glide': tag = `\\alpha&HFF&\\fscx52\\t(${d},${d + 260},0.5,\\alpha&H00&\\fscx100)`; break;
+      case 'letter-rise': tag = `\\alpha&HFF&\\fscy58\\t(${d},${d + 190},0.5,\\alpha&H00&\\fscy100)`; break;
+      case 'slide-left-by-character': tag = `\\alpha&HFF&\\fscx30\\t(${d},${d + 200},0.5,\\alpha&H00&\\fscx100)`; break;
+      case 'wave': tag = `\\fscy100\\t(${d},${d + 130},0.55,\\fscy122\\frz${li % 2 ? 3 : -3})\\t(${d + 130},${d + 280},0.6,\\fscy100\\frz0)`; break;
+      case 'construct-pop': tag = `\\alpha&HFF&\\fscx42\\fscy42\\frz-6\\t(${d},${d + 130},0.5,\\alpha&H00&\\fscx112\\fscy112\\frz1)\\t(${d + 130},${d + 240},0.65,\\fscx100\\fscy100\\frz0)`; break;
+      case 'typewriter-wipe': tag = `\\alpha&HFF&\\t(${d},${d + 30},0.7,\\alpha&H00&)`; break;
+      default: tag = `\\alpha&HFF&\\t(${d},${d + 140},0.5,\\alpha&H00&)`;
+    }
+    return `{\\1c${col}&${tag}}${ch}`;
+  }).join('') + `{\\1c${primary}&\\fscx100\\fscy100\\frz0\\frx0\\alpha&H00&}`;
 }
 
 // Active (spoken) word: colour + scale transition IN at the word's start
@@ -310,18 +383,40 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
         }
         if (j === i) {
           const col = tpl.box || tpl.chip ? hexToAss(tpl.boxText || '#000000', captionOpacity) : highlight;
-          const sc = tpl.activeScale ? Math.round(100 * (1 + tpl.activeScale))
-            : tpl.entry === 'grow' ? 132 : 112;
+          const anim = tpl.entry || 'pop';
+          const sc = tpl.activeScale ? Math.round(100 * (1 + tpl.activeScale)) : 112;
           const stepMs = (stepEnd - stepStart) * 1000;
           const wordMs = Math.max(60, (w.end - w.start) * 1000);
           if (tpl.effect === 'elastic') {
             return `{\\1c${primary}&\\fscx130\\fscy75\\t(0,150,0.5,\\1c${col}&\\fscx96\\fscy108)\\t(150,290,0.7,\\fscx104\\fscy104)}${word}{\\1c${primary}&\\fscx100\\fscy100}`;
           }
-          if (tpl.entry === 'grow') {
-            const growMs = Math.max(140, Math.min(420, Math.round(stepMs * 0.75)));
-            return `{\\1c${primary}&\\fscx100\\fscy100\\t(0,${growMs},0.45,\\1c${col}&\\fscx${sc}\\fscy${sc})}${word}{\\1c${primary}&\\fscx100\\fscy100}`;
+          if (LETTER_ANIMS.has(anim) && !tpl.wipe) return letterSplit(word, anim, col, primary);
+          if (anim === 'pulsing-dot') {
+            // Only continuous motion: pulse scale rhythmically while spoken.
+            let pulse = `\\1c${col}&\\fscx104\\fscy104`;
+            for (let t = 0; t < Math.min(stepMs, 2400); t += 150) {
+              pulse += `\\t(${t},${t + 75},0.55,\\fscx120\\fscy120)\\t(${t + 75},${t + 150},0.55,\\fscx104\\fscy104)`;
+            }
+            return `{${pulse}}${word}{\\1c${primary}&\\fscx100\\fscy100}`;
           }
-          return `{${activeTag({ col, primary, sc, stepMs, wordMs, wipe: !!tpl.wipe })}}${word}{\\1c${primary}&\\fscx100\\fscy100}`;
+          if (anim === 'highlight') {
+            // Held emphasis: highlight colour + glow held for the word.
+            return `{\\1c${col}&\\3c${col}&\\fscx114\\fscy114\\blur2\\t(0,90,0.55,\\blur6)}${word}{\\1c${primary}&\\3c${outlineCol}&\\fscx100\\fscy100\\blur0}`;
+          }
+          if (anim === 'color-transition') {
+            const ms = Math.max(140, Math.min(340, Math.round(stepMs * 0.8)));
+            return `{\\1c${primary}&\\fscx103\\fscy103\\t(0,${ms},0.6,\\1c${col}&)}${word}{\\1c${primary}&\\fscx100\\fscy100}`;
+          }
+          if (anim === 'elastic') {
+            return `{\\1c${primary}&\\fscx62\\fscy122\\t(0,140,0.5,\\1c${col}&\\fscx124\\fscy86)\\t(140,250,0.65,\\fscx94\\fscy107)\\t(250,370,0.65,\\fscx106\\fscy104)}${word}{\\1c${primary}&\\fscx100\\fscy100}`;
+          }
+          if (anim === 'none') return `{\\1c${col}&}${word}{\\1c${primary}&}`;
+          return `{${activeAnimExtra(anim)}${activeTag({ col, primary, sc, stepMs, wordMs, wipe: !!tpl.wipe })}}${word}{\\1c${primary}&\\fscx100\\fscy100\\blur0\\alpha&H00&}`;
+        }
+        if (tpl.entry === 'blur-reveal-random' && j > i) {
+          // Neighbours not yet revealed stay blurred (random order itself
+          // is a preview behaviour; ASS steps run in speaking order).
+          return `{\\blur8\\alpha&H70&}${word}{\\blur0\\alpha&H00&}`;
         }
         if (tpl.effect === 'gradient') {
           const cols = ['#ec4899', '#f472b6', '#fb923c', '#facc15', '#ffffff'];
