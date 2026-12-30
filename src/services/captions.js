@@ -36,49 +36,83 @@ const clampNum = (v, min, max, fb) => {
   return Number.isFinite(n) ? Math.min(max, Math.max(min, n)) : fb;
 };
 const fmt = (sec) => {
-  const s = Math.max(0, sec);
+  const cs = Math.round(Math.max(0, sec) * 100); // round, don't floor: word timing stays accurate
+  const s = Math.floor(cs / 100);
   return `${Math.floor(s / 3600)}:${String(Math.floor((s % 3600) / 60)).padStart(2, '0')}:` +
-    `${String(Math.floor(s % 60)).padStart(2, '0')}.${String(Math.floor((s % 1) * 100)).padStart(2, '0')}`;
+    `${String(s % 60).padStart(2, '0')}.${String(cs % 100).padStart(2, '0')}`;
 };
 const esc = (s) => String(s).replace(/[{}]/g, '').replace(/\n/g, ' ');
 
-// Entry animation tag — 45 animations, smooth eased approximations.
-// Exactly one word (the spoken word) is highlighted per step; others normal.
-function entryTag(anim, isFirst, seed = 0) {
-  if (!isFirst && !['breathe', 'baby-earthquake', 'glitch-zoom'].includes(anim)) return '{\\fad(40,30)}';
+// Entry animation tag — smooth eased approximations (clean-room).
+// ASS notes that matter for smoothness/accuracy:
+//  * \move() takes ABSOLUTE PlayRes coordinates, not relative offsets.
+//    The old tags used \move(-60,0,0,0), which flew the caption in from
+//    the top-left corner. Moves are now computed around the caption centre.
+//  * \t(t1,t2,accel,tags): accel < 1 = ease-out (fast start, soft landing),
+//    accel > 1 = ease-in. Plain \t is linear and looks stepped/mechanical.
+//  * The line-entry animation runs ONCE, on the first word of the line.
+//    Later word steps get no \fad (that flickered the whole line on every
+//    spoken word); instead the active word itself transitions smoothly
+//    (see activeTag below), exactly one highlighted word at a time.
+function entryTag(anim, isFirst, seed = 0, cx = 360, cy = 900) {
+  if (!isFirst) return '';
+  const mv = (dx, dy, ms) => `\\move(${Math.round(cx + dx)},${Math.round(cy + dy)},${Math.round(cx)},${Math.round(cy)},0,${ms})`;
   switch (anim) {
     case 'none': return '';
-    case 'bounce': return '{\\fscy60\\t(0,160,\\fscy115)\\t(160,280,\\fscy100)}';
-    case 'seamless-bounce': return '{\\move(0,24,0,0,0,220)\\fad(60,40)}';
-    case 'pop': return '{\\fscx70\\fscy70\\t(0,140,\\fscx105\\fscy105)\\t(140,220,\\fscx100\\fscy100)}';
-    case 'scale': case 'grow': return '{\\fscx60\\fscy60\\t(0,240,\\fscx100\\fscy100)}';
-    case 'slide-left': return '{\\move(-60,0,0,0,0,220)\\fad(80,40)}';
-    case 'slide-up': return '{\\move(0,40,0,0,0,220)\\fad(80,40)}';
-    case 'soft-landing': return '{\\move(0,-50,0,0,0,320)\\fad(100,40)}';
-    case 'baby-steps': return '{\\move(0,18,0,0,0,180)\\fad(90,40)}';
-    case 'blur-in': case 'blur-switch': return '{\\blur14\\alpha&H80&\\t(0,260,\\blur0\\alpha&H00&)}';
-    case 'focus': return '{\\blur8\\t(0,200,\\blur0)}';
-    case 'breathe': return '{\\fscx96\\fscy96\\t(0,600,\\fscx104\\fscy104)\\t(600,1200,\\fscx96\\fscy96)}';
-    case 'baby-earthquake': return `{\\frz${seed % 2 ? 1.2 : -1.2}\\t(0,90,\\frz${seed % 2 ? -1 : 1})\\t(90,180,\\frz0)}`;
-    case 'glitch-zoom': return '{\\fscx130\\fscy90\\t(0,90,\\fscx100\\fscy100)}';
+    case 'bounce': return '{\\fscy62\\t(0,150,0.55,\\fscy114)\\t(150,270,0.7,\\fscy100)}';
+    case 'seamless-bounce': return `{${mv(0, 26, 240)}\\fad(50,0)}`;
+    case 'pop': return '{\\fscx68\\fscy68\\alpha&H70&\\t(0,130,0.5,\\fscx106\\fscy106\\alpha&H00&)\\t(130,220,0.7,\\fscx100\\fscy100)}';
+    case 'scale': case 'grow': return '{\\fscx62\\fscy62\\alpha&H60&\\t(0,240,0.45,\\fscx100\\fscy100\\alpha&H00&)}';
+    case 'slide-left': return `{${mv(-64, 0, 230)}\\fad(70,0)}`;
+    case 'slide-up': return `{${mv(0, 42, 230)}\\fad(70,0)}`;
+    case 'soft-landing': return `{${mv(0, -52, 330)}\\fad(90,0)}`;
+    case 'baby-steps': return `{${mv(0, 18, 200)}\\fad(80,0)}`;
+    case 'blur-in': case 'blur-switch': return '{\\blur13\\alpha&H80&\\t(0,260,0.5,\\blur0\\alpha&H00&)}';
+    case 'focus': return '{\\blur8\\alpha&H50&\\t(0,210,0.5,\\blur0\\alpha&H00&)}';
+    case 'breathe': return '{\\fscx96\\fscy96\\t(0,650,1.6,\\fscx104\\fscy104)\\t(650,1300,1.6,\\fscx98\\fscy98)}';
+    case 'baby-earthquake': return `{\\frz${seed % 2 ? 1.2 : -1.2}\\t(0,90,0.8,\\frz${seed % 2 ? -1 : 1})\\t(90,190,0.6,\\frz0)}`;
+    case 'glitch-zoom': return '{\\fscx128\\fscy92\\t(0,100,0.5,\\fscx100\\fscy100)}';
     case 'underline': case 'box': case 'highlighter-box': case 'backdrop':
-      return '{\\fad(70,40)}';
-    case 'letter-rise': case 'rise': return '{\\move(0,26,0,0,0,240)\\fad(90,50)}';
-    case 'letter-drop': case 'bounce-down': return '{\\move(0,-34,0,0,0,200)\\fad(70,40)}';
-    case 'letter-spring': case 'bouncy-reveal': case 'elastic': return '{\\fscx72\\fscy72\\t(0,150,\\fscx108\\fscy108)\\t(150,300,\\fscx100\\fscy100)\\fad(60,40)}';
-    case 'letter-flip': return '{\\fscx20\\t(0,220,\\fscx100)\\fad(80,40)}';
-    case 'letter-glide': case 'drift': case 'sweep': return '{\\move(-34,0,0,0,0,260)\\fad(100,50)}';
-    case 'bounce-left': return '{\\move(-44,0,0,0,0,200)\\fad(70,40)}';
-    case 'bounce-right': return '{\\move(44,0,0,0,0,200)\\fad(70,40)}';
-    case 'settle': case 'focus-settle': return '{\\blur6\\fscx104\\fscy104\\t(0,260,\\blur0\\fscx100\\fscy100)\\fad(90,50)}';
-    case 'launch': case 'letter-rush': return '{\\fscx60\\fscy60\\t(0,120,\\fscx112\\fscy112)\\t(120,240,\\fscx100\\fscy100)}';
+      return '{\\fad(60,0)}';
+    case 'letter-rise': case 'rise': return `{${mv(0, 28, 250)}\\fad(80,0)}`;
+    case 'letter-drop': case 'bounce-down': return `{${mv(0, -36, 210)}\\fad(60,0)}`;
+    case 'letter-spring': case 'bouncy-reveal': case 'elastic': return '{\\fscx72\\fscy72\\t(0,145,0.5,\\fscx108\\fscy108)\\t(145,300,0.7,\\fscx100\\fscy100)\\fad(50,0)}';
+    case 'letter-flip': return '{\\fscx18\\t(0,230,0.5,\\fscx100)\\fad(70,0)}';
+    case 'letter-glide': case 'drift': case 'sweep': return `{${mv(-36, 0, 270)}\\fad(90,0)}`;
+    case 'bounce-left': return `{${mv(-46, 0, 210)}\\fad(60,0)}`;
+    case 'bounce-right': return `{${mv(46, 0, 210)}\\fad(60,0)}`;
+    case 'settle': case 'focus-settle': return '{\\blur6\\fscx105\\fscy105\\t(0,270,0.5,\\blur0\\fscx100\\fscy100)\\fad(80,0)}';
+    case 'launch': case 'letter-rush': return '{\\fscx60\\fscy60\\t(0,115,0.5,\\fscx112\\fscy112)\\t(115,240,0.7,\\fscx100\\fscy100)}';
     case 'blur-fade': case 'blur-reveal': case 'blur-unfold': case 'blur-lift': case 'fade':
-      return '{\\blur12\\alpha&H90&\\t(0,300,\\blur0\\alpha&H00&)}';
-    case 'flicker': return '{\\alpha&H60&\\t(0,70,\\alpha&H00&)\\t(70,130,\\alpha&H40&)\\t(130,210,\\alpha&H00&)}';
-    case 'wave': return '{\\move(0,14,0,-6,0,180)\\fad(80,40)}';
-    case 'typewriter-wipe': return '{\\clip(0,0,0,9999)\\t(0,280,\\clip(0,0,9999,9999))\\fad(40,40)}';
-    default: return '{\\fad(90,60)}';
+      return '{\\blur12\\alpha&H90&\\t(0,310,0.5,\\blur0\\alpha&H00&)}';
+    case 'flicker': return '{\\alpha&H60&\\t(0,70,0.7,\\alpha&H00&)\\t(70,130,0.7,\\alpha&H38&)\\t(130,220,0.6,\\alpha&H00&)}';
+    case 'wave': return `{\\move(${Math.round(cx)},${Math.round(cy + 14)},${Math.round(cx)},${Math.round(cy - 4)},0,200)\\fad(70,0)}`;
+    case 'typewriter-wipe': return '{\\clip(0,0,0,9999)\\t(0,290,0.6,\\clip(0,0,9999,9999))\\fad(40,0)}';
+    default: return '{\\fad(80,0)}';
   }
+}
+
+// Active (spoken) word: colour + scale transition IN at the word's start
+// time instead of instantly jumping to highlighted/bigger, overshoot a
+// touch, settle, and — if the next word is far away — relax back before
+// the step ends so the highlight never sticks during silence.
+function activeTag({ col, primary, sc, stepMs, wordMs, wipe }) {
+  if (wipe) {
+    // Karaoke wipe: \kf sweeps SecondaryColour -> PrimaryColour across the
+    // word, so set primary=highlight, secondary=normal text. (Before, the
+    // word was set straight to the highlight colour, killing the wipe.)
+    const kf = Math.max(1, Math.round(Math.min(stepMs, Math.max(wordMs, 120)) / 10));
+    return `\\1c${col}&\\2c${primary}&\\kf${kf}`;
+  }
+  const settle = Math.max(100, sc - Math.round((sc - 100) * 0.35));
+  const inMs = Math.max(50, Math.min(110, Math.round(stepMs * 0.35)));
+  let tag = `\\1c${primary}&\\fscx100\\fscy100\\t(0,${inMs},0.5,\\1c${col}&\\fscx${sc}\\fscy${sc})` +
+    `\\t(${inMs},${inMs + 110},0.7,\\fscx${settle}\\fscy${settle})`;
+  if (stepMs > wordMs + 260 && stepMs > 480) {
+    const relaxAt = Math.max(inMs + 130, Math.round(wordMs + 90));
+    tag += `\\t(${relaxAt},${relaxAt + 130},0.6,\\1c${primary}&\\fscx100\\fscy100)`;
+  }
+  return tag;
 }
 
 const SHUFFLE_FONTS = ['Instrument Serif', 'Anton', 'Dancing Script', 'Space Grotesk', 'Playfair Display', 'Fredoka'];
@@ -204,6 +238,14 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
   }
 
   const isKeyword = (w) => w.length >= 5 || /^\$?\d/.test(w);
+  // Caption centre in PlayRes coordinates (user position, else default
+  // bottom-centre above marginV). Entry \move tags animate around this.
+  const posIn = style.captionPosition;
+  const hasPos = posIn && Number.isFinite(posIn.x) && Number.isFinite(posIn.y);
+  const clamp01 = (n) => Math.min(0.95, Math.max(0.05, n));
+  const capX = hasPos ? Math.round(clamp01(posIn.x) * playW) : Math.round(playW / 2);
+  const capY = hasPos ? Math.round(clamp01(posIn.y) * playH)
+    : Math.round(playH - marginV - fontSize * 0.55);
 
   for (const e of events) {
     if (!tpl || !Array.isArray(e.words) || !e.words.length) {
@@ -243,18 +285,23 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
           const ks = tpl.keywordScale ? Math.round(100 * (1 + tpl.keywordScale)) : 100;
           const ka = tpl.keywordScale ? Math.round(100 * (1 + tpl.keywordScale + 0.10)) : 100;
           return j === i
-            ? `{\\1c${highlight}&\\fscx${ka}\\fscy${ka}}${word}{\\1c${primary}&\\fscx100\\fscy100}`
+            ? `{${activeTag({ col: highlight, primary, sc: ka, stepMs: (stepEnd - stepStart) * 1000, wordMs: (w.end - w.start) * 1000 })}}${word}{\\1c${primary}&\\fscx100\\fscy100}`
             : `{\\1c${highlight}&\\fscx${ks}\\fscy${ks}}${word}{\\1c${primary}&\\fscx100\\fscy100}`;
         }
         if (j === i) {
           const col = tpl.box || tpl.chip ? hexToAss(tpl.boxText || '#000000', captionOpacity) : highlight;
-          const sc = tpl.activeScale ? Math.round(100 * (1 + tpl.activeScale)) : 100;
-          const wipe = tpl.wipe ? `\\kf${Math.max(1, Math.round((w.end - w.start) * 100))}` : '';
-          const growAnim = tpl.entry === 'grow'
-            ? `\\t(0,${Math.max(60, Math.round((stepEnd - stepStart) * 700))},\\fscx${sc}\\fscy${sc})` : '';
-          const elastic = tpl.effect === 'elastic'
-            ? '\\fscx130\\fscy75\\t(0,160,\\fscx95\\fscy108)\\t(160,300,\\fscx100\\fscy100)' : '';
-          return `{\\1c${col}&\\fscx${tpl.entry === 'grow' ? 100 : sc}\\fscy${tpl.entry === 'grow' ? 100 : sc}${wipe}${growAnim}${elastic}}${word}{\\1c${primary}&\\fscx100\\fscy100}`;
+          const sc = tpl.activeScale ? Math.round(100 * (1 + tpl.activeScale))
+            : tpl.entry === 'grow' ? 132 : 112;
+          const stepMs = (stepEnd - stepStart) * 1000;
+          const wordMs = Math.max(60, (w.end - w.start) * 1000);
+          if (tpl.effect === 'elastic') {
+            return `{\\1c${primary}&\\fscx130\\fscy75\\t(0,150,0.5,\\1c${col}&\\fscx96\\fscy108)\\t(150,290,0.7,\\fscx104\\fscy104)}${word}{\\1c${primary}&\\fscx100\\fscy100}`;
+          }
+          if (tpl.entry === 'grow') {
+            const growMs = Math.max(140, Math.min(420, Math.round(stepMs * 0.75)));
+            return `{\\1c${primary}&\\fscx100\\fscy100\\t(0,${growMs},0.45,\\1c${col}&\\fscx${sc}\\fscy${sc})}${word}{\\1c${primary}&\\fscx100\\fscy100}`;
+          }
+          return `{${activeTag({ col, primary, sc, stepMs, wordMs, wipe: !!tpl.wipe })}}${word}{\\1c${primary}&\\fscx100\\fscy100}`;
         }
         if (tpl.effect === 'gradient') {
           const cols = ['#ec4899', '#f472b6', '#fb923c', '#facc15', '#ffffff'];
@@ -276,32 +323,29 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
         for (let k = 0; k < parts.length; k += per) rows.push(parts.slice(k, k + per).join(' '));
         text = rows.slice(0, maxLines2).join('\\N');
       } else text = parts.join(' ');
-      const entry = entryTag(tpl.entry || 'pop', i === 0, dialogues.length);
+      const entry = entryTag(tpl.entry || 'pop', i === 0, dialogues.length, capX, capY);
       const tilt = tpl.tilt ? `{\\frz${(dialogues.length % 3) - 1}}` : '';
 
       if (tpl.effect === 'glitch') {
         // RGB-split copies under the main text (approximation of glitch).
-        dialogues.push(`Dialogue: 0,${fmt(stepStart)},${fmt(stepEnd)},Snipply,,0,0,0,,{\\1c${hexToAss('#ff003c')}&\\alpha&H40&\\move(-4,0,-4,0)}${esc(e.words.map((x) => caseWord(x.word)).join(' '))}`);
-        dialogues.push(`Dialogue: 0,${fmt(stepStart)},${fmt(stepEnd)},Snipply,,0,0,0,,{\\1c${hexToAss('#00e5ff')}&\\alpha&H40&\\move(4,0,4,0)}${esc(e.words.map((x) => caseWord(x.word)).join(' '))}`);
+        dialogues.push(`Dialogue: 0,${fmt(stepStart)},${fmt(stepEnd)},Snipply,,0,0,0,,{\\an5\\pos(${capX - 4},${capY})\\1c${hexToAss('#ff003c')}&\\alpha&H40&}${esc(e.words.map((x) => caseWord(x.word)).join(' '))}`);
+        dialogues.push(`Dialogue: 0,${fmt(stepStart)},${fmt(stepEnd)},Snipply,,0,0,0,,{\\an5\\pos(${capX + 4},${capY})\\1c${hexToAss('#00e5ff')}&\\alpha&H40&}${esc(e.words.map((x) => caseWord(x.word)).join(' '))}`);
       }
       if (tpl.effect === 'retro3d') {
-        dialogues.push(`Dialogue: 0,${fmt(stepStart)},${fmt(stepEnd)},Snipply,,0,0,0,,{\\1c${highlight2}&\\move(5,5,5,5)}${esc(e.words.map((x) => caseWord(x.word)).join(' '))}`);
+        dialogues.push(`Dialogue: 0,${fmt(stepStart)},${fmt(stepEnd)},Snipply,,0,0,0,,{\\an5\\pos(${capX + 5},${capY + 5})\\1c${highlight2}&}${esc(e.words.map((x) => caseWord(x.word)).join(' '))}`);
       }
-      dialogues.push(`Dialogue: 1,${fmt(stepStart)},${fmt(stepEnd)},Snipply,,0,0,0,,${entry}${tilt}${text}`);
+      dialogues.push(`Dialogue: 1,${fmt(stepStart)},${fmt(stepEnd)},Snipply,,0,0,0,,${entry.includes('\\move(') ? '{\\an5}' : ''}${entry}${tilt}${text}`);
       if (tpl.effect === 'dot') {
-        dialogues.push(`Dialogue: 2,${fmt(stepStart)},${fmt(stepEnd)},Snipply,,0,0,${Math.round(marginV + fontSize * 1.15)},,{\\1c${highlight}&\\fscx70\\fscy70\\move(0,-16,0,0,0,180)}●`);
+        dialogues.push(`Dialogue: 2,${fmt(stepStart)},${fmt(stepEnd)},Snipply,,0,0,0,,{\\an5\\1c${highlight}&\\fscx70\\fscy70\\move(${capX},${Math.round(capY - fontSize * 1.15)},${capX},${Math.round(capY - fontSize * 0.92)},0,190)}●`);
       }
     });
   }
 
-  // Preserve captionPosition (newer backend feature): place caption lines
-  // (not the top auto-hook) at the user-chosen x/y.
-  const position = style.captionPosition;
-  const validPosition = position && Number.isFinite(position.x) && Number.isFinite(position.y);
-  const coordinate = (n, size) => Math.round(Math.min(0.95, Math.max(0.05, n)) * size);
-  const placement = validPosition
-    ? `{\\an5\\pos(${coordinate(position.x, playW)},${coordinate(position.y, playH)})}` : '';
-  const body = dialogues.map((line) => (placement && line.includes(',Snipply,')
+  // Place caption lines (not the top auto-hook) at the caption centre.
+  // Lines whose entry animation uses \move already carry their position;
+  // \pos would conflict with \move, so only add it to the others.
+  const placement = `{\\an5\\pos(${capX},${capY})}`;
+  const body = dialogues.map((line) => (line.includes(',Snipply,') && !line.includes('\\move(')
     ? line.replace(/^((?:[^,]*,){9})/, (_, prefix) => prefix + placement) : line)).join('\n');
   fs.writeFileSync(destPath, header + body + '\n', 'utf8');
   return destPath;
