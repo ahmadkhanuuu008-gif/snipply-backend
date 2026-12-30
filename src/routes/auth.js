@@ -9,7 +9,7 @@ const supabase = require('../config/supabase');
 router.get('/me', auth, async (req, res) => {
   const { data: profile } = await supabase
     .from('users')
-    .select('id, email, plan, clips_this_month, created_at')
+    .select('id, email, plan, credits_used, credits_limit, clips_this_month, created_at')
     .eq('id', req.user.id)
     .single();
   res.json({

@@ -1,55 +1,57 @@
 const supabase = require('../config/supabase');
+const { MONTHLY_CREDITS, CREDIT_COSTS, costForWorkflow, needsReset, balanceOf } = require('../services/credits');
 
-// 30 clips/month per signed-in user (USER_MONTHLY_LIMIT can override).
-// Counters live on public.users.clips_this_month and are incremented only
-// after a job succeeds (video worker / Auto Edit), so failed jobs are free.
-function monthlyLimit() {
-  const n = parseInt(process.env.USER_MONTHLY_LIMIT ?? '', 10);
-  return Number.isFinite(n) && n > 0 ? n : 30;
+// Credits gate: 60 credits/month per signed-in user. A run is blocked when
+// the balance cannot cover its cost (balance 0 = limit reached, cannot clip).
+// Credits burn only after success (worker / Auto Edit), so failures are free.
+// Usage: usageLimit (cost from body settings.workflow) or usageLimit(cost).
+function usageLimit(costOrReq, res, next) {
+  const fixedCost = typeof costOrReq === 'number' ? costOrReq : null;
+  const handler = async (req, res2, next2) => {
+    try {
+      if (req.body && req.body.draft) return next2();
+      const cost = fixedCost ?? costForWorkflow(req.body?.settings?.workflow);
+      const { data: user, error } = await supabase
+        .from('users')
+        .select('credits_used, credits_limit, clips_this_month, last_reset')
+        .eq('id', req.user.id)
+        .single();
+      if (error || !user) return next2();
+
+      if (needsReset(user.last_reset)) {
+        await supabase.from('users').update({
+          credits_used: 0,
+          credits_limit: user.credits_limit > 0 ? user.credits_limit : MONTHLY_CREDITS,
+          clips_this_month: 0,
+          last_reset: new Date().toISOString(),
+        }).eq('id', req.user.id);
+        return next2();
+      }
+
+      const { balance, used, limit } = balanceOf(user);
+      if (balance < cost) {
+        const now = new Date();
+        return res2.status(429).json({
+          error: 'Credits limit reached',
+          code: 'credits_exhausted',
+          message: `Current balance: ${balance} credits. This needs ${cost} credits, so your limit is reached. Credits refill to ${limit} on the 1st.`,
+          balance,
+          credits_balance: balance,
+          credits_used: used,
+          credits_limit: limit,
+          cost,
+          costs: CREDIT_COSTS,
+          resets_on: new Date(now.getFullYear(), now.getMonth() + 1, 1).toISOString(),
+        });
+      }
+      req.creditCost = cost;
+      next2();
+    } catch {
+      next2();
+    }
+  };
+  if (fixedCost !== null) return handler;
+  return handler(costOrReq, res, next);
 }
 
-module.exports = async (req, res, next) => {
-  try {
-    // Draft records (configure settings before processing) do not count.
-    if (req.body && req.body.draft) return next();
-
-    const limit = monthlyLimit();
-    const { data: user, error } = await supabase
-      .from('users')
-      .select('clips_this_month, last_reset')
-      .eq('id', req.user.id)
-      .single();
-
-    if (error || !user) return next();
-
-    const now = new Date();
-    const lastReset = user.last_reset ? new Date(user.last_reset) : null;
-    const needsReset =
-      !lastReset ||
-      lastReset.getMonth() !== now.getMonth() ||
-      lastReset.getFullYear() !== now.getFullYear();
-
-    if (needsReset) {
-      await supabase
-        .from('users')
-        .update({ clips_this_month: 0, last_reset: now.toISOString() })
-        .eq('id', req.user.id);
-      return next();
-    }
-
-    if ((user.clips_this_month || 0) >= limit) {
-      return res.status(429).json({
-        error: 'Monthly limit reached',
-        code: 'monthly_limit',
-        message: `You have used your ${limit} clips this month. Your limit resets on the 1st.`,
-        limit,
-        used: user.clips_this_month || 0,
-        resets_on: new Date(now.getFullYear(), now.getMonth() + 1, 1).toISOString(),
-      });
-    }
-
-    next();
-  } catch (err) {
-    next();
-  }
-};
+module.exports = usageLimit;

@@ -343,16 +343,9 @@ async function processVideoJob(data) {
       createdClips.push(clip);
     }
 
-    // 7. Bump monthly counter (+1 per processed video)
-    const { data: userData } = await supabase
-      .from('users')
-      .select('clips_this_month')
-      .eq('id', userId)
-      .single();
-    await supabase
-      .from('users')
-      .update({ clips_this_month: (userData?.clips_this_month || 0) + 1 })
-      .eq('id', userId);
+    // 7. Burn credits for this successful run (clipping 6 / captions 3)
+    const { burnCredits, costForWorkflow } = require('../services/credits');
+    await burnCredits(userId, costForWorkflow(settings.workflow));
 
     // 8. Delete original upload from storage (uploaded files only)
     if (!data.youtubeUrl && fileKey) {

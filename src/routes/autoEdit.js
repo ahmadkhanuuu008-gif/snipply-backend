@@ -71,10 +71,7 @@ async function processAutoEdit(video, userId, exportSize) {
       duration, model: 'auto-edit',
     });
     if (error) throw new Error(error.message);
-    try {
-      const { data: u } = await supabase.from('users').select('clips_this_month').eq('id', userId).single();
-      if (u) await supabase.from('users').update({ clips_this_month: (u.clips_this_month || 0) + 1 }).eq('id', userId);
-    } catch {}
+    await require('../services/credits').burnCredits(userId, require('../services/credits').CREDIT_COSTS.autoEdit);
     await setStatus('completed', { clips_count: 1, error: null });
   } catch (err) {
     await setStatus('failed', { error: err.message });
@@ -84,7 +81,7 @@ async function processAutoEdit(video, userId, exportSize) {
   }
 }
 
-router.post('/:videoId/process', auth, usageLimit, async (req, res) => {
+router.post('/:videoId/process', auth, usageLimit(3), async (req, res) => {
   try {
     const exportSize = req.body && req.body.exportSize === '1080p' ? '1080p' : '720p';
     const { data: video } = await supabase.from('videos').select('*')

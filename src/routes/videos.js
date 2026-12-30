@@ -28,18 +28,15 @@ router.get('/', auth, async (req, res) => {
   }
 });
 
-// GET /api/videos/usage — monthly usage for banner
+// GET /api/videos/usage — credits balance for banner
 router.get('/usage', auth, async (req, res) => {
   try {
-    const { data: user } = await supabase
-      .from('users')
-      .select('clips_this_month, last_reset')
-      .eq('id', req.user.id)
-      .single();
+    const { getCredits } = require('../services/credits');
+    const credits = await getCredits(req.user.id);
     res.json({
-      used: user?.clips_this_month || 0,
-      limit: parseInt(process.env.USER_MONTHLY_LIMIT || '30', 10) || 30,
-      resets_on: new Date(new Date().getFullYear(), new Date().getMonth() + 1, 1).toISOString(),
+      ...credits,
+      used: credits.credits_used,
+      limit: credits.credits_limit,
       plan: 'free'
     });
   } catch (err) {
@@ -171,7 +168,7 @@ router.post('/:videoId/upload', auth, upload.single('file'), async (req, res) =>
   }
 });
 
-// Process a YouTube URL (signed-in user + monthly usage limit)
+// Process a YouTube URL (signed-in user + credits gate)
 // Pass { draft: true } to only create the video record (status 'draft') so the
 // user can configure Clip Settings before any processing starts.
 router.post('/youtube', auth, usageLimit, async (req, res) => {
@@ -369,11 +366,11 @@ router.post('/admin/reset-monthly', async (req, res) => {
 
   const { error } = await supabase
     .from('users')
-    .update({ clips_this_month: 0, last_reset: new Date().toISOString() })
+    .update({ credits_used: 0, clips_this_month: 0, last_reset: new Date().toISOString() })
     .neq('id', '00000000-0000-0000-0000-000000000000');
 
   if (error) return res.status(500).json({ error: error.message });
-  res.json({ message: 'Monthly clips reset for all users' });
+  res.json({ message: 'Monthly credits reset for all users' });
 });
 
 module.exports = router;

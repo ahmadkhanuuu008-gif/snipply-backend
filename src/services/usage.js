@@ -1,4 +1,4 @@
-// Clip-slot usage accounting.
+// Credits usage accounting (60 credits/month).
 // Counters live in public.usage and are only mutated through the atomic
 // security-definer RPCs claim_clip_slot / refund_clip_slot (see migration),
 // so parallel requests can't exceed a limit and clients can't edit counters.
@@ -11,10 +11,10 @@ function intEnv(name, fallback) {
 }
 
 // All limit numbers come from env vars (requirement: configurable)
-// Guest access is removed: every signed-in user gets the same monthly cap.
+// Guest access is removed: every signed-in user gets 60 credits/month.
 function limitsFor() {
   return {
-    userLimit: intEnv('USER_MONTHLY_LIMIT', 30),
+    userLimit: intEnv('MONTHLY_CREDITS', 60),
     ipLimit: 0,
     dailyLimit: 0,
   };
@@ -72,29 +72,15 @@ async function refundSlot({ userId, isGuest, ipHash }) {
 }
 
 async function getUsage({ userId, isGuest }) {
-  const period = monthPeriod();
-  const { data } = await supabase
-    .from('usage')
-    .select('clips_used')
-    .eq('scope', 'user')
-    .eq('key', userId)
-    .eq('period', period)
-    .limit(1);
-  const used = data?.[0]?.clips_used || 0;
-  const limit = limitsFor().userLimit;
-  return {
-    clips_used: used,
-    clips_limit: limit,
-    clips_remaining: Math.max(0, limit - used),
-    resets_on: nextResetIso(),
-    is_guest: isGuest,
-  };
+  const { getCredits } = require('./credits');
+  const credits = await getCredits(userId);
+  return { ...credits, is_guest: isGuest };
 }
 
 // Human message for a rejected claim
 function limitMessage(claim) {
-  const limit = claim.limit ?? 30;
-  return `You have used your ${limit} clips this month. Your limit resets on the 1st.`;
+  const balance = claim.balance ?? claim.credits_balance ?? 0;
+  return `Current balance: ${balance} credits. Your limit is reached. Credits refill on the 1st.`;
 }
 
 module.exports = {
