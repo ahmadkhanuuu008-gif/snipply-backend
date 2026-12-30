@@ -21,10 +21,10 @@ test('caption placement is written into ASS events', () => {
   try {
     const output = path.join(dir, 'captions.ass');
     buildAssFile(output, { words: [{ word: 'Hello', start: 0, end: 1 }] }, 0, 1, {
-      aspectRatio: '9:16', captionStyle: 'clean', captionPosition: { x: 0.5, y: 0.75 },
+      aspectRatio: '9:16', captionStyle: 'Blueberry', captionPosition: { x: 0.5, y: 0.75 },
     });
     const slash = String.fromCharCode(92);
-    assert.ok(fs.readFileSync(output, 'utf8').includes(slash + 'an5' + slash + 'pos(540,1440)'));
+    assert.ok(fs.readFileSync(output, 'utf8').includes(slash + 'an5' + slash + 'pos(540,1383)'));
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 

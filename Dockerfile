@@ -75,6 +75,17 @@ RUN mkdir -p /usr/share/fonts/truetype/snipply && \
       "https://raw.githubusercontent.com/google/fonts/main/ofl/playfairdisplay/PlayfairDisplay-Italic%5Bwght%5D.ttf" \
       "https://raw.githubusercontent.com/google/fonts/main/ofl/montserrat/Montserrat-Italic%5Bwght%5D.ttf" \
       "https://raw.githubusercontent.com/google/fonts/main/ofl/inter/Inter-Italic%5Bopsz%2Cwght%5D.ttf" \
+      "https://raw.githubusercontent.com/google/fonts/main/ofl/chelseamarket/ChelseaMarket-Regular.ttf" \
+      "https://raw.githubusercontent.com/google/fonts/main/ofl/patrickhand/PatrickHand-Regular.ttf" \
+      "https://raw.githubusercontent.com/google/fonts/main/ofl/rocksalt/RockSalt-Regular.ttf" \
+      "https://raw.githubusercontent.com/google/fonts/main/ofl/gochihand/GochiHand-Regular.ttf" \
+      "https://raw.githubusercontent.com/google/fonts/main/ofl/instrumentserif/InstrumentSerif-Regular.ttf" \
+      "https://raw.githubusercontent.com/google/fonts/main/ofl/instrumentserif/InstrumentSerif-Italic.ttf" \
+      "https://raw.githubusercontent.com/google/fonts/main/ofl/passionone/PassionOne-Regular.ttf" \
+      "https://raw.githubusercontent.com/google/fonts/main/ofl/passionone/PassionOne-Bold.ttf" \
+      "https://raw.githubusercontent.com/google/fonts/main/ofl/russoone/RussoOne-Regular.ttf" \
+      "https://raw.githubusercontent.com/google/fonts/main/ofl/syncopate/Syncopate-Regular.ttf" \
+      "https://raw.githubusercontent.com/google/fonts/main/ofl/syncopate/Syncopate-Bold.ttf" \
       ; do i=$((i+1)); curl -fsSL --retry 2 -o "style-${i}.ttf" "$u" || { echo "font skip: $u"; rm -f "style-${i}.ttf"; }; done && \
     for f in texgyreheros-regular texgyreheros-bold texgyreheros-italic texgyreheros-bolditalic; do \
       curl -fsSL --retry 2 -o "$f.otf" "https://mirrors.ctan.org/fonts/tex-gyre/opentype/$f.otf" \

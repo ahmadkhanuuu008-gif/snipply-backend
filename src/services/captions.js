@@ -7,6 +7,7 @@ const execAsync = promisify(exec);
 const fs = require('fs');
 const { getAspectDimensions } = require('./ffmpeg');
 const { resolveCaptionStyle, applyCustomize, CAPTION_FONTS } = require('./captionStyles');
+const { parseFont, firstColor } = require('./captionBanger');
 
 function groupWords(words, maxWords = 4, maxChars = 18) {
   const lines = []; let cur = []; let chars = 0;
@@ -232,6 +233,93 @@ const SCRAMBLE = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789@#$%';
 const scramble = (word, seed) => word.split('').map((c, i) =>
   (/[a-z0-9]/i.test(c) ? SCRAMBLE[(seed * 7 + i * 13) % SCRAMBLE.length] : c)).join('');
 
+// ── Banger styles: ASS/libass approximation of the CaptionFX canvas spec ──
+// Same page layout as the preview: a page holds as many real words as the
+// style's sample, split across its lines in the same proportions, each line
+// at its design x/y with its own font/size/colour (gradient -> hero colour),
+// glow/stroke/shadow/box/highlight mapped to ASS tags, and the style's
+// animation (rise/fade/pop/blur/slide/karaoke/mark/box) on the spoken word.
+// ASS limits: no true gradient fill, no per-word \move inside a line
+// (rise/slide approximated with alpha/scale), box/highlight are thick
+// outline approximations, spread/sweep are approximated/omitted.
+function bangerDialogues(e, tpl, ctx) {
+  const { capX, capY, playW, playH, captionSize, captionOpacity, fmt, esc } = ctx;
+  const { anim, lines: spec, frame } = tpl.banger;
+  const k = Math.min(playW / 360, playH / 180) * (captionSize / 20);
+  const total = spec.reduce((a, l) => a + l[0].split(' ').length, 0);
+  let used = 0, cum = 0;
+  const layout = spec.map((l) => {
+    const sm = l[0].split(' '); cum += sm.length;
+    const to = Math.round((cum / total) * e.words.length);
+    const ws = e.words.slice(used, to).map((w, i) => ({ ...w, acc: (sm[i] || '').endsWith('*'), gi: used + i }));
+    used = to; return { l, ws };
+  }).filter((x) => x.ws.length);
+  const still = anim === 'karaoke' || anim === 'mark' || anim === 'box';
+  const out = [];
+  e.words.forEach((w, i) => {
+    const stepStart = i === 0 ? e.start : Math.max(e.start, w.start);
+    const stepEnd = i + 1 < e.words.length ? Math.max(stepStart + 0.05, e.words[i + 1].start) : e.end;
+    if (stepEnd <= stepStart) return;
+    if (frame) {
+      const fx = Math.round(165 * k), fy = Math.round(38 * k);
+      out.push(`Dialogue: 0,${fmt(stepStart)},${fmt(stepEnd)},Snipply,,0,0,0,,` +
+        `{\\an5\\pos(${capX},${capY})\\1a&HFF&\\3c${hexToAss(frame)}&\\bord${Math.max(1, Math.round(1.2 * k))}\\shad0\\p1}` +
+        `m ${-fx} ${-fy} l ${fx} ${-fy} l ${fx} ${fy} l ${-fx} ${fy}{\\p0}`);
+    }
+    for (const { l, ws } of layout) {
+      const [, code, size, col, x, dy, ex = {}] = l;
+      const f = parseFont(code, ex.w);
+      const fs = Math.max(6, Math.round(size * k));
+      const sample = l[0].replace(/\*/g, '');
+      const caseFn = /[A-Z]/.test(sample) && sample === sample.toUpperCase()
+        ? (t) => t.toUpperCase()
+        : /[a-z]/.test(sample) && sample === sample.toLowerCase() ? (t) => t.toLowerCase() : (t) => t;
+      let fsp = Math.round((ex.ls || 0) * k);
+      if (ex.spread && ws.length > 1) {
+        const est = ws.reduce((a, q) => a + q.word.length, 0) * size * 0.52;
+        fsp += Math.max(0, Math.round(((ex.spread - est) / (ws.length - 1)) * k));
+      }
+      const base = `\\an5\\pos(${Math.round(capX + x * k)},${Math.round(capY + dy * k)})` +
+        `\\fn${f.family}\\b${f.weight >= 600 ? 1 : 0}\\i${f.italic ? 1 : 0}\\fs${fs}\\fsp${fsp}` +
+        (ex.sx ? `\\fscx${Math.round(ex.sx * 100)}` : '') +
+        (ex.r ? `\\frz${(-ex.r * 57.3).toFixed(1)}` : '') + (ex.ul ? '\\u1' : '');
+      const parts = ws.map((q) => {
+        const word = esc(caseFn(q.word));
+        const on = q.gi <= i, active = q.gi === i;
+        if (!on && !still) return `{\\alpha&HFF&}${word}{\\alpha&H00&}`;
+        let fill = q.acc && ex.a ? ex.a : firstColor(col);
+        if (q.acc && ex.cycle) fill = ex.cycle[0];
+        if (tpl.name === 'Real Shamani') {
+          fill = semanticWordColor(q.word, { bad: '#ff2a2a', good: '#14ff44', clue: '#1a8cff' }) || '#ffffff';
+        }
+        if (anim === 'karaoke' && !on) fill = ex.dim || '#888888';
+        let tag = `\\1c${hexToAss(fill, captionOpacity)}&`;
+        if (ex.box) tag += `\\3c${hexToAss(firstColor(ex.box), 92)}&\\bord${Math.max(2, Math.round((ex.pad || 12) * k * 0.55))}\\shad0`;
+        else if ((anim === 'box' && active) || (anim === 'mark' && on)) {
+          tag += `\\3c${hexToAss(ex.hl || '#2563ff')}&\\bord${Math.max(2, Math.round(size * k * 0.32))}\\shad0`;
+        } else if (ex.gl) {
+          tag += `\\3c${hexToAss(q.acc ? fill : firstColor(ex.gl))}&\\bord${Math.max(1, Math.round(2.2 * k))}\\blur${(3 * k).toFixed(1)}\\shad0`;
+        } else if (ex.st) {
+          tag += `\\3c${hexToAss(ex.st)}&\\bord${Math.max(1, Math.round(1.5 * k))}\\shad${Math.max(0, Math.round(k))}`;
+        } else {
+          tag += `\\3c${hexToAss('#000000', 70)}&\\bord${Math.max(0, Math.round(0.6 * k))}` +
+            `\\shad${ex.sh || ex.sh2 ? Math.max(1, Math.round(2 * k)) : Math.max(0, Math.round(0.8 * k))}`;
+        }
+        if (active && !still) {
+          if (anim === 'rise') tag += '\\alpha&HFF&\\fscy70\\t(0,320,0.5,\\alpha&H00&\\fscy100)';
+          else if (anim === 'slide') tag += '\\alpha&HFF&\\fscx35\\t(0,320,0.5,\\alpha&H00&\\fscx100)';
+          else if (anim === 'pop') tag += '\\alpha&H60&\\fscx50\\fscy50\\t(0,180,0.5,\\alpha&H00&\\fscx112\\fscy112)\\t(180,300,0.7,\\fscx100\\fscy100)';
+          else if (anim === 'blur') tag += `\\alpha&HFF&\\blur${(9 * k).toFixed(1)}\\t(0,340,0.5,\\alpha&H00&\\blur0)`;
+          else tag += '\\alpha&HFF&\\t(0,300,0.5,\\alpha&H00&)'; // fade
+        }
+        return `{${tag}}${word}`;
+      });
+      out.push(`Dialogue: 1,${fmt(stepStart)},${fmt(stepEnd)},Snipply,,0,0,0,,{${base}}${parts.join(' ')}`);
+    }
+  });
+  return out;
+}
+
 // style: { textColor, highlightColor, font, captionSize, captionOpacity,
 //   aspectRatio, captionStyle, customize:{font,weight,textColor,case,animation},
 //   autoHook:{ enabled, type:'viral'|'headline', text, showHookOnly } }
@@ -255,7 +343,8 @@ function buildAssFile(destPath, whisperData, start, end, style = {}) {
     const inRange = words.filter((w) => (w.end ?? 0) > start && (w.start ?? 0) < end);
     const maxLines = Math.max(1, Math.min(3, Math.round(Number(style.captionLines) || 1)));
     const perLine = tpl ? tpl.per : 4;
-    const lines = groupWords(inRange, perLine * maxLines, (tpl && tpl.per > 4 ? 42 : 18) * maxLines);
+    const lines = groupWords(inRange, tpl && tpl.banger ? perLine : perLine * maxLines,
+      tpl && tpl.banger ? 1000 : (tpl && tpl.per > 4 ? 42 : 18) * maxLines);
     events = lines.map((line) => ({
       start: Math.max(0, line[0].start - start),
       end: Math.min(clipDur, line[line.length - 1].end - start),
@@ -366,6 +455,11 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
     : tpl && tpl.posY ? Math.round(tpl.posY*playH) : Math.round(playH - marginV - fontSize * 0.55);
 
   for (const e of events) {
+    if (tpl && tpl.banger && Array.isArray(e.words) && e.words.length) {
+      dialogues.push(...bangerDialogues(e, tpl,
+        { capX, capY, playW, playH, captionSize, captionOpacity, fmt, esc }));
+      continue;
+    }
     if (!tpl || !Array.isArray(e.words) || !e.words.length) {
       dialogues.push(`Dialogue: 0,${fmt(e.start)},${fmt(e.end)},Snipply,,0,0,0,,{\\fad(90,90)}${esc(e.text)}`);
       continue;
@@ -511,7 +605,7 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
   // Lines whose entry animation uses \move already carry their position;
   // \pos would conflict with \move, so only add it to the others.
   const placement = `{\\an${tpl && tpl.alignLeft && !hasPos ? 4 : 5}\\pos(${capX},${capY})}`;
-  const body = dialogues.map((line) => (line.includes(',Snipply,') && !line.includes('\\move(')
+  const body = dialogues.map((line) => (line.includes(',Snipply,') && !line.includes('\\move(') && !line.includes('\\pos(')
     ? line.replace(/^((?:[^,]*,){9})/, (_, prefix) => prefix + placement) : line)).join('\n');
   fs.writeFileSync(destPath, header + body + '\n', 'utf8');
   return destPath;

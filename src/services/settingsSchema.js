@@ -15,10 +15,10 @@ const LOOKS = [
   'clean_pop', 'black_white', 'vintage_film', 'soft_matte', 'vivid',
 ];
 
-// 54 caption style templates: original 9 + 45 Opus-style (Karaoke shared) + Lime Pop
-// (must match services/captionStyles.js names)
+// The 48 Claude banger caption styles (must match services/captionBanger.js).
+// Old saved style names fall back to the first style, never error.
 const CAPTION_STYLES = [
-  'Hustle', 'Bounce', 'Highlighter', 'Neon', 'Deep Dive', 'Cinema', 'Marker', 'Clean', 'Word Cut', 'Marker Sweep', 'Negative Keywords', 'Karaoke', 'Handwritten', 'Mozi', 'Simple', 'Soft Build', 'Typewriter', 'Glide', 'Doodle', 'Editorial', 'Soft Cut', 'Beasty', 'Think Media', 'Popline', 'Deep Diver', 'Youshaei', 'Pod P', 'Punch', 'Retro 3D', 'Bouncing Dot', 'Breathe', 'Crossline', 'Focus', 'With Backdrop', 'Elastic', 'Handheld', 'Stack Cut', 'Negative Text', 'Chip Background', 'Glitch Infinite', 'Highlighter Box', 'Baby Earthquake', 'Grow', 'Seamless Bounce', 'Soft Landing', 'Blur Switch', 'Sticker', 'Font Shuffle', 'Decode', 'Comic', 'Blur In', 'Baby Steps', 'Sunset', 'Lime Pop',
+  'Blueberry', 'Real Estate', 'Blue Card', 'Fire', 'Flashy', 'Gap Cut', 'Bouncy Trendy', 'Attention', 'Trading Bro', 'Portugal', 'Crazy', 'Devin Jatho 2.0', 'New Delhi', 'Risk Taker', 'Devin Jatho', 'IShowSpeed', 'Tech Bro', 'Shadow Text', 'Aura Glow', 'Foodie 2.0', 'Word by Word', 'Ramish', 'Real Shamani', 'Business', 'Tokyo', 'Ink Card', 'Elite', 'Focus', 'Afterglow', 'Transparent', 'Trendy 2', 'Viral', 'Spotlight', 'Green Pop', 'Duo', 'Glass', 'Simple', 'Podcast', 'After Edit', 'Foodie', 'Marker', 'Creative', 'Frame Pop', 'Gamer', 'Ripple', 'Gaming', 'Skyline', 'Pure Art',
 ];
 
 // Languages exposed in the UI. `spoken` feeds Whisper (ISO-639-1),
@@ -217,10 +217,7 @@ function validateSettings(input) {
     const match = CAPTION_STYLES.find(
       (n) => n.toLowerCase().replace(/[^a-z]/g, '') === String(captionStyle).toLowerCase().replace(/[^a-z]/g, '')
     );
-    if (!match && !isLegacyStyleName(String(captionStyle))) {
-      errors.push(`captionStyle must be one of: ${CAPTION_STYLES.join(', ')}`);
-    }
-    captionStyle = match || String(captionStyle);
+    captionStyle = match || CAPTION_STYLES[0]; // old/unknown id -> first banger style
   } else {
     captionStyle = CAPTION_STYLES[0];
   }
