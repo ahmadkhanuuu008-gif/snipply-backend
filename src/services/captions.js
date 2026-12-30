@@ -476,7 +476,7 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 
 async function burnCaptions(inputPath, assPath, outputPath) {
   // Logged so production runs show the exact render command used per clip.
-  const cmd = `ffmpeg -i "${inputPath}" -vf "ass=${assPath}" -c:v libx264 -preset veryfast -crf 23 -c:a copy -movflags +faststart "${outputPath}" -y`;
+  const cmd = `ffmpeg -i "${inputPath}" -vf "ass=${assPath}" -threads 1 -c:v libx264 -preset veryfast -crf 23 -c:a copy -movflags +faststart "${outputPath}" -y`;
   console.log(`[captions] ffmpeg: ${cmd}`);
   try {
     await execAsync(cmd, { timeout: 10 * 60 * 1000 });
