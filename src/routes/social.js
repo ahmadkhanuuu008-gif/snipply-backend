@@ -173,5 +173,79 @@ router.post('/zernio/post', auth, async (req, res) => {
     res.status(err.status && err.status < 500 ? 400 : 502).json({ error: err.message || 'Posting failed. Try again.' });
   }
 });
+// Analytics: real Zernio metrics for the user's own connected accounts.
+// GET /v2/metrics/posts (views/likes/comments/shares/saves/reach/impressions/
+// engagementRate; null = platform does not report it) + followers from
+// GET /v2/metrics/accounts. No fake numbers: totals sum only reported values.
+const METRIC_KEYS = ['views', 'likes', 'comments', 'shares', 'saves', 'reach', 'impressions', 'clicks'];
+router.get('/zernio/analytics', auth, async (req, res) => {
+  try {
+    const days = [7, 30, 90].includes(Number(req.query.days)) ? Number(req.query.days) : 30;
+    const row = await getKeyRow(req.user.id);
+    if (!row) return res.json({ connected: false, days, accounts: [], posts: [], daily: [], platforms: [], totals: null });
+    const apiKey = decrypt(row);
+    const accounts = await fetchAccounts(apiKey).catch(() => (Array.isArray(row.accounts) ? row.accounts : []));
+    if (!accounts.length) return res.json({ connected: true, days, accounts: [], posts: [], daily: [], platforms: [], totals: null });
+    const to = new Date(); const from = new Date(Date.now() - (days - 1) * 86400000);
+    const iso = (d) => d.toISOString().slice(0, 10);
+    const ids = accounts.map((a) => a.id).join(',');
+    let postsRaw;
+    try {
+      const body = await zernio(apiKey, `/metrics/posts?accountId=${encodeURIComponent(ids)}&fromDate=${iso(from)}&toDate=${iso(to)}&limit=100&include=post&sort=engagement-desc`);
+      postsRaw = Array.isArray(body?.data) ? body.data : [];
+    } catch (err) {
+      if (err.status === 402) return res.json({ connected: true, days, accounts, posts: [], daily: [], platforms: [], totals: null, analyticsAvailable: false });
+      throw err;
+    }
+    // Followers (best effort; analytics still works without it)
+    const followers = {};
+    try {
+      const fb = await zernio(apiKey, `/metrics/accounts?accountId=${encodeURIComponent(ids)}&metrics=followers&fromDate=${iso(from)}&toDate=${iso(to)}&granularity=day`);
+      for (const r of (Array.isArray(fb?.data) ? fb.data : [])) {
+        if (r?.accountId && typeof r?.metrics?.followers === 'number') followers[r.accountId] = r.metrics.followers;
+      }
+    } catch { /* followers optional */ }
+    const num = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : null);
+    const posts = postsRaw.map((p) => {
+      const m = p.metrics || {};
+      const metrics = {};
+      for (const k of METRIC_KEYS) metrics[k] = num(m[k]);
+      metrics.engagement = num(m.engagement) ?? ['likes', 'comments', 'shares', 'saves'].reduce((s, k) => s + (metrics[k] || 0), 0);
+      metrics.engagementRate = num(m.engagementRate);
+      const post = p.post || {};
+      return {
+        id: p.externalPostId || p.postId || null, platform: String(p.platform || '').toLowerCase(),
+        accountId: p.accountId || null, url: p.platformPostUrl || post.url || null,
+        publishedAt: p.publishedAt || post.publishedAt || null, syncStatus: p.syncStatus || null,
+        title: String(post.title || post.content || post.text || '').slice(0, 140) || null,
+        thumbnail: post.thumbnail || post.media?.[0]?.thumbnail || post.mediaItems?.[0]?.thumbnail || null,
+        metrics,
+      };
+    });
+    const sum = (list, k) => { const vs = list.map((p) => p.metrics[k]).filter((v) => v !== null); return vs.length ? vs.reduce((a, b) => a + b, 0) : null; };
+    const totals = {}; for (const k of [...METRIC_KEYS, 'engagement']) totals[k] = sum(posts, k);
+    totals.posts = posts.length;
+    totals.followers = Object.values(followers).length ? Object.values(followers).reduce((a, b) => a + b, 0) : null;
+    const dailyMap = {};
+    for (const p of posts) {
+      const d = (p.publishedAt || '').slice(0, 10); if (!d) continue;
+      dailyMap[d] = dailyMap[d] || { date: d, views: 0, engagement: 0, posts: 0 };
+      dailyMap[d].views += p.metrics.views || 0; dailyMap[d].engagement += p.metrics.engagement || 0; dailyMap[d].posts += 1;
+    }
+    const daily = [];
+    for (let i = days - 1; i >= 0; i--) { const d = iso(new Date(Date.now() - i * 86400000)); daily.push(dailyMap[d] || { date: d, views: 0, engagement: 0, posts: 0 }); }
+    const platforms = PLATFORMS.map((platform) => {
+      const list = posts.filter((p) => p.platform === platform);
+      return { platform, posts: list.length, views: sum(list, 'views'), engagement: sum(list, 'engagement'), likes: sum(list, 'likes') };
+    }).filter((p) => accounts.some((a) => a.platform === p.platform));
+    const accountRows = accounts.map((a) => {
+      const list = posts.filter((p) => p.accountId === a.id);
+      return { ...a, followers: followers[a.id] ?? null, posts: list.length, views: sum(list, 'views'), engagement: sum(list, 'engagement') };
+    });
+    res.json({ connected: true, days, accounts: accountRows, posts, daily, platforms, totals });
+  } catch (err) {
+    res.status(502).json({ error: 'Could not load analytics from Zernio. Try again in a minute.' });
+  }
+});
 
 module.exports = router;
