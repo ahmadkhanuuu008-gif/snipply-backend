@@ -10,7 +10,7 @@ const CAPTION_FONTS = [
   'Chivo','Chivo Mono','Comfortaa','Cormorant Garamond','DM Sans','DM Serif Display',
   'Dancing Script','EB Garamond','Figtree','Fredoka','Fugaz One','Gabarito','Geist',
   'Geist Mono','Gelasio','Gloria Hallelujah','Gochi Hand','Great Vibes','Heebo',
-  'IBM Plex Mono','Inter','Instrument Serif','Italiana','Jost','Kalam','Karla','Lato',
+  'IBM Plex Mono','Inter','Inter ExtraBold','Instrument Serif','Italiana','Jost','Kalam','Karla','Lato',
   'Libre Baskerville','Libre Franklin','Lora','Manrope','Merriweather','Montserrat',
   'Montserrat Alternates','M PLUS Rounded 1c','Mukta','Mulish','Nanum Brush Script',
   'Noto Sans JP','Noto Sans KR','Noto Sans SC','Noto Serif','Nunito','Open Sans',
@@ -19,7 +19,7 @@ const CAPTION_FONTS = [
   'Sacramento','Sansita Swashed','Source Serif 4','Space Grotesk','Spartan',
   'Urbanist','Work Sans','Yanone Kaffeesatz',
   'Plus Jakarta Sans','Baloo 2','Kanit','Allura','Kaushan Script','Lexend','League Spartan','Teko','Bangers','Luckiest Guy','Lilita One','Titan One','Patua One','Bungee','Abril Fatface','Permanent Marker','Caveat','Lobster Two','Londrina Solid','Noto Nastaliq Urdu','Noto Sans Devanagari',
-]; // 99 fonts
+]; // 100 fonts
 
 const CAPTION_ANIMATIONS = [
   { key: 'none', name: 'None' }, { key: 'bounce', name: 'Bounce' },

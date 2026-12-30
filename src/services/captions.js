@@ -188,7 +188,8 @@ function buildAssFile(destPath, whisperData, start, end, style = {}) {
   const scale = playH / 1280;
   const captionSize = clampNum(style.captionSize, 10, 40, 20); // 20 = small/medium size
   const captionOpacity = clampNum(style.captionOpacity, 0, 100, 100);
-  const baseFont = String(style.font || (tpl && tpl.font) || 'DejaVu Sans').replace(/[',]/g, ' ').trim() || 'DejaVu Sans';
+  const requestedFont = String(style.font || (tpl && tpl.font) || 'DejaVu Sans').replace(/[',]/g, ' ').trim() || 'DejaVu Sans';
+  const baseFont = requestedFont === 'Inter ExtraBold' ? 'Inter' : requestedFont; // Inter variable font installed; ASS bold renders ExtraBold weight
   const textColor = style.textColor || (tpl && tpl.text) || '#ffffff';
   const highlightColor = style.highlightColor || (tpl && tpl.hi) || '#ffd600';
   const highlight2Color = style.highlight2Color || (tpl && tpl.hi2) || highlightColor;
@@ -220,7 +221,7 @@ function buildAssFile(destPath, whisperData, start, end, style = {}) {
 
   const styleLine = (name, size, align, mv, borderStyle) =>
     `Style: ${name},${baseFont},${size},${primary},${highlight},${outlineCol},${backCol},` +
-    `${tpl && tpl.bold === false ? 0 : -1},${tpl && tpl.italic ? -1 : 0},${tpl && tpl.underline ? -1 : 0},` +
+    `${requestedFont === 'Inter ExtraBold' ? -1 : tpl && tpl.bold === false ? 0 : -1},${tpl && tpl.italic ? -1 : 0},${tpl && tpl.underline ? -1 : 0},` +
     `${tpl && tpl.strike ? -1 : 0},100,100,${tpl && tpl.spacing ? Math.round(size * tpl.spacing) : 2},0,` +
     `${borderStyle},${outline},${shadow},${align},${marginH},${marginH},${mv},1`;
 
