@@ -2,7 +2,7 @@ const router = require('express').Router();
 const auth = require('../middleware/auth');
 const usageLimit = require('../middleware/usageLimit');
 const supabase = require('../config/supabase');
-const { getPresignedUploadUrl, getSignedUrl, uploadFile } = require('../services/storage');
+const { getPresignedUploadUrl, getSignedUrl, getVideoSourceUrl, uploadFile, uploadVideoFile } = require('../services/storage');
 const { getYouTubeVideoId } = require('../services/youtube');
 const { getYouTubeTitle } = require('../services/videoTitle');
 const { addVideoJob } = require('../services/queue');
@@ -156,27 +156,15 @@ router.post('/:videoId/upload', auth, upload.single('file'), async (req, res) =>
       return res.status(404).json({ error: 'Editable video not found' });
     }
     const fileKey = video.file_key || `uploads/${req.user.id}/${uuidv4()}-${(req.file.originalname || 'video.mp4').replace(/[^a-zA-Z0-9._-]/g, '_')}`;
-    // Get a signed upload URL and stream the file to it (avoids loading into memory)
-    const uploadUrl = await getPresignedUploadUrl(fileKey, req.file.mimetype || 'video/mp4');
-    const stream = fs.createReadStream(req.file.path);
-    const resp = await fetch(uploadUrl, {
-      method: 'PUT',
-      headers: {
-        'Content-Type': req.file.mimetype || 'video/mp4',
-        'x-upsert': 'true',
-      },
-      body: stream,
-    });
-    if (!resp.ok) {
-      const errText = await resp.text().catch(() => '');
-      throw new Error(`Storage upload failed (HTTP ${resp.status}): ${errText.slice(0, 200)}`);
-    }
-    stream.destroy();
+    // Stream the file into storage from disk. uploadVideoFile splits files
+    // larger than Supabase's 50MB per-object cap across part objects and
+    // writes a manifest, so uploads keep working up to 400MB.
+    const { parts } = await uploadVideoFile(req.file.path, fileKey, req.file.mimetype || 'video/mp4');
     fs.unlinkSync(req.file.path);
     if (!video.file_key) {
       await supabase.from('videos').update({ file_key: fileKey }).eq('id', video.id);
     }
-    res.json({ fileKey });
+    res.json({ fileKey, ...(parts > 0 ? { parts } : {}) });
   } catch (err) {
     if (req.file) { try { fs.unlinkSync(req.file.path); } catch {} }
     res.status(500).json({ error: err.message });
@@ -328,7 +316,8 @@ router.get('/:videoId/status', auth, async (req, res) => {
     const { clipProgress } = require('../services/clipProgress');
     let sourceUrl = null;
     if (['draft', 'failed'].includes(video.status) && !video.youtube_url && video.file_key) {
-      try { sourceUrl = await getSignedUrl(video.file_key); } catch {}
+      // null when the upload was split across part objects (nothing to sign)
+      try { sourceUrl = await getVideoSourceUrl(video.file_key); } catch {}
     }
     const { file_key, ...result } = video;
     res.json({ ...result, sourceUrl, progress: clipProgress(video.status) });

@@ -3,7 +3,7 @@ const path = require('path');
 const fs = require('fs');
 const { v4: uuidv4 } = require('uuid');
 const supabase = require('../config/supabase');
-const { getPresignedDownloadUrl, deleteFile, uploadFile } = require('../services/storage');
+const { getPresignedDownloadUrl, deleteFile, uploadFile, downloadVideoFile } = require('../services/storage');
 const { downloadYouTubeVideo, downloadYouTubeVideoDir } = require('../services/youtube');
 const { extractAudioWav, getVideoDuration, makeClip } = require('../services/ffmpeg');
 const { transcribeAudio } = require('../services/whisper');
@@ -91,9 +91,10 @@ async function processVideoJob(data) {
       if (!f) throw new Error('Download finished but no video file found');
       videoPath = path.join(dir, f);
     } else {
-      const downloadUrl = await getPresignedDownloadUrl(fileKey);
       videoPath = path.join(tmpDir, 'original.bin');
-      await downloadFile(downloadUrl, videoPath);
+      // Reassembles split part-objects when the upload exceeded Supabase's
+      // 50MB per-object cap; plain single-object download otherwise.
+      await downloadVideoFile(fileKey, videoPath);
     }
     console.log(`[worker] downloaded video for job ${videoId}`);
     let musicPath = null;
@@ -299,6 +300,9 @@ async function processVideoJob(data) {
           if (buildAssFile(assPath, captionData, moment.start, moment.end, { ...captionStyle, autoHook })) {
             await burnCaptions(rawPath, assPath, finalPath);
             captioned = fs.existsSync(finalPath) && fs.statSync(finalPath).size > 10000;
+            if (!captioned) console.log(`[worker] captions: burn produced no output for clip ${i + 1}`);
+          } else {
+            console.log(`[worker] captions: no ASS events for clip ${i + 1} (start=${moment.start.toFixed(1)}s end=${moment.end.toFixed(1)}s words=${(captionData.words || []).length} segments=${(captionData.segments || []).length})`);
           }
         } catch (err) {
           if (captionOnly) throw new Error('Could not render captions. Please retry.');

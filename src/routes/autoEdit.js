@@ -8,7 +8,7 @@ const supabase = require('../config/supabase');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { getSignedUrl, uploadFile } = require('../services/storage');
+const { getSignedUrl, uploadFile, downloadVideoFile } = require('../services/storage');
 const { extractAudioWav, getVideoDuration } = require('../services/ffmpeg');
 const { transcribeAudio } = require('../services/whisper');
 const { renderAutoEdit } = require('../services/autoEdit');
@@ -39,7 +39,7 @@ async function processAutoEdit(video, userId, exportSize) {
   try {
     await setStatus('uploading');
     const inputPath = path.join(tmpDir, 'input.bin');
-    await download(await getSignedUrl(video.file_key, 3600), inputPath);
+    await downloadVideoFile(video.file_key, inputPath);
     const duration = await getVideoDuration(inputPath);
     if (!duration || duration < 1) throw new Error('Could not read this video. Upload an MP4/MOV talking video.');
     if (duration > MAX_DURATION) throw new Error(`Auto Edit supports videos up to ${MAX_DURATION / 60} minutes for now.`);
