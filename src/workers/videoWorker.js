@@ -306,7 +306,7 @@ async function processVideoJob(data) {
           }
         } catch (err) {
           if (captionOnly) throw new Error('Could not render captions. Please retry.');
-          console.log(`[worker] captions failed for clip ${i}: ${err.message.slice(0, 120)}`);
+          console.log(`[worker] captions failed for clip ${i}: ${(err.message || '').replace(/\s*\n\s*/g, ' | ')}`);
         }
       }
       if (captionOnly && !captioned) throw new Error('Could not render captions. Please retry.');

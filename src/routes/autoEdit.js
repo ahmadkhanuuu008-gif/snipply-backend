@@ -77,7 +77,7 @@ async function processAutoEdit(video, userId, exportSize) {
     } catch {}
     await setStatus('completed', { clips_count: 1, error: null });
   } catch (err) {
-    await setStatus('failed', { error: err.message }).catch(() => {});
+    await setStatus('failed', { error: err.message });
     throw err;
   } finally {
     try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch {}

@@ -478,7 +478,14 @@ async function burnCaptions(inputPath, assPath, outputPath) {
   // Logged so production runs show the exact render command used per clip.
   const cmd = `ffmpeg -i "${inputPath}" -vf "ass=${assPath}" -c:v libx264 -preset veryfast -crf 23 -c:a copy -movflags +faststart "${outputPath}" -y`;
   console.log(`[captions] ffmpeg: ${cmd}`);
-  await execAsync(cmd, { timeout: 10 * 60 * 1000 });
+  try {
+    await execAsync(cmd, { timeout: 10 * 60 * 1000 });
+  } catch (err) {
+    // Surface ffmpeg's own stderr (err.stderr) so the real cause is visible.
+    const raw = err && err.stderr ? err.stderr.toString() : (err ? err.message : '');
+    const lines = raw.split('\n').filter((l) => l.trim()).slice(0, 12);
+    throw new Error(`ffmpeg caption burn failed (exit ${err && err.code}): ${lines.join(' | ')}`);
+  }
   return outputPath;
 }
 
