@@ -22,6 +22,7 @@ app.use('/api/clips', require('./routes/clips'));
 app.use('/api/stats', require('./routes/stats'));
 app.use('/api/assets', require('./routes/assets'));
 app.use('/api/brand-kit', require('./routes/brandKit'));
+app.use('/api/auto-edit', require('./routes/autoEdit'));
 
 // Start the video processing worker (BullMQ consumer) in this process
 try {

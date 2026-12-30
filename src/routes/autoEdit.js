@@ -1,0 +1,110 @@
+// Auto Edit: exact Lime Pop template edit for uploaded talking videos.
+// Reuses existing draft upload flow (POST /api/videos/upload-url -> PUT file),
+// then POST /api/auto-edit/:videoId/process, poll status, download result.
+const router = require('express').Router();
+const auth = require('../middleware/auth');
+const usageLimit = require('../middleware/usageLimit');
+const supabase = require('../config/supabase');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const { getSignedUrl, uploadFile } = require('../services/storage');
+const { extractAudioWav, getVideoDuration } = require('../services/ffmpeg');
+const { transcribeAudio } = require('../services/whisper');
+const { renderAutoEdit } = require('../services/autoEdit');
+
+const MAX_DURATION = 180; // 3 min cap keeps free Railway render feasible
+let running = 0;
+const queue = [];
+function enqueue(job) {
+  queue.push(job);
+  const pump = async () => {
+    if (running >= 1 || !queue.length) return;
+    running++; const next = queue.shift();
+    try { await next(); } catch (e) { console.error('[auto-edit]', e.message); }
+    running--; pump();
+  };
+  pump();
+}
+
+async function download(url, dest) {
+  const resp = await fetch(url);
+  if (!resp.ok) throw new Error(`Download failed (HTTP ${resp.status})`);
+  fs.writeFileSync(dest, Buffer.from(await resp.arrayBuffer()));
+}
+
+async function processAutoEdit(video, userId, exportSize) {
+  const setStatus = (status, extra = {}) => supabase.from('videos').update({ status, ...extra }).eq('id', video.id);
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'snipply-autoedit-'));
+  try {
+    await setStatus('uploading');
+    const inputPath = path.join(tmpDir, 'input.bin');
+    await download(await getSignedUrl(video.file_key, 3600), inputPath);
+    const duration = await getVideoDuration(inputPath);
+    if (!duration || duration < 1) throw new Error('Could not read this video. Upload an MP4/MOV talking video.');
+    if (duration > MAX_DURATION) throw new Error(`Auto Edit supports videos up to ${MAX_DURATION / 60} minutes for now.`);
+    await setStatus('transcribing');
+    const wav = path.join(tmpDir, 'audio.wav');
+    await extractAudioWav(inputPath, wav);
+    const transcription = await transcribeAudio(wav);
+    const words = (transcription.words || []).filter((w) => w.word && w.word.trim());
+    if (!words.length) throw new Error('No speech found. Auto Edit needs a talking video with clear voice.');
+    await setStatus('adding_captions');
+    const outPath = path.join(tmpDir, 'auto-edit.mp4');
+    await renderAutoEdit({ inputPath, outputPath: outPath, words, duration, exportSize, tmpDir });
+    await setStatus('finishing');
+    const fileKey = `clips/${userId}/${video.id}/auto-edit-${Date.now()}.mp4`;
+    await uploadFile(fileKey, fs.createReadStream(outPath), 'video/mp4');
+    const { error } = await supabase.from('clips').insert({
+      video_id: video.id, user_id: userId, title: 'Lime Pop Auto Edit', download_url: '',
+      file_key: fileKey, start_time: 0, end_time: duration, virality_score: 0,
+      duration, model: 'auto-edit',
+    });
+    if (error) throw new Error(error.message);
+    try {
+      const { data: u } = await supabase.from('users').select('clips_this_month').eq('id', userId).single();
+      if (u) await supabase.from('users').update({ clips_this_month: (u.clips_this_month || 0) + 1 }).eq('id', userId);
+    } catch {}
+    await setStatus('completed', { clips_count: 1, error: null });
+  } catch (err) {
+    await setStatus('failed', { error: err.message }).catch(() => {});
+    throw err;
+  } finally {
+    try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch {}
+  }
+}
+
+router.post('/:videoId/process', auth, usageLimit, async (req, res) => {
+  try {
+    const exportSize = req.body && req.body.exportSize === '1080p' ? '1080p' : '720p';
+    const { data: video } = await supabase.from('videos').select('*')
+      .eq('id', req.params.videoId).eq('user_id', req.user.id).single();
+    if (!video || !video.file_key) return res.status(404).json({ error: 'Uploaded video not found' });
+    const active = ['queued', 'processing', 'uploading', 'transcribing', 'finding_moments', 'cutting_clips', 'adding_captions', 'finishing'];
+    if (active.includes(video.status)) return res.status(409).json({ error: 'This video is already being edited' });
+    await supabase.from('videos').update({ status: 'queued',
+      settings: { ...(video.settings || {}), workflow: 'auto-edit', autoEditStyle: 'lime-pop', exportSize } }).eq('id', video.id);
+    enqueue(() => processAutoEdit(video, req.user.id, exportSize));
+    res.json({ message: 'Auto Edit started', videoId: video.id, queued: queue.length });
+  } catch (err) { res.status(500).json({ error: err.message }); }
+});
+
+router.get('/:videoId/status', auth, async (req, res) => {
+  try {
+    const { data: video } = await supabase.from('videos')
+      .select('id, status, error, clips_count, original_name, created_at')
+      .eq('id', req.params.videoId).eq('user_id', req.user.id).single();
+    if (!video) return res.status(404).json({ error: 'Video not found' });
+    const { clipProgress } = require('../services/clipProgress');
+    let downloadUrl = null;
+    if (video.status === 'completed') {
+      const { data: clips } = await supabase.from('clips').select('file_key, title, duration')
+        .eq('video_id', video.id).eq('user_id', req.user.id)
+        .order('created_at', { ascending: false }).limit(1);
+      if (clips && clips[0]) { try { downloadUrl = await getSignedUrl(clips[0].file_key, 6 * 24 * 3600); } catch {} }
+    }
+    res.json({ ...video, progress: clipProgress(video.status), downloadUrl });
+  } catch (err) { res.status(500).json({ error: err.message }); }
+});
+
+module.exports = router;
