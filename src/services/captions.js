@@ -270,8 +270,9 @@ function buildAssFile(destPath, whisperData, start, end, style = {}) {
   const primary = hexToAss(textColor, captionOpacity);
   const highlight = hexToAss(highlightColor, captionOpacity);
   const highlight2 = hexToAss(highlight2Color, captionOpacity);
-  const boxed = tpl && (tpl.box || tpl.pill || tpl.backdrop || tpl.chip || tpl.bar);
-  const outlineCol = tpl && tpl.box ? hexToAss(tpl.hi, 100)
+  const boxed = tpl && (tpl.box || tpl.pill || tpl.backdrop || tpl.chip || tpl.bar || tpl.bg);
+  const outlineCol = tpl && tpl.bg ? hexToAss(tpl.bg, 100)
+    : tpl && tpl.box ? hexToAss(tpl.hi, 100)
     : tpl && tpl.chip ? hexToAss('#facc15', 100)
     : tpl && tpl.bar ? hexToAss('#ffffff', 100)
     : tpl && tpl.backdrop ? hexToAss('#000000', 78)
@@ -476,17 +477,9 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 
 async function burnCaptions(inputPath, assPath, outputPath) {
   // Logged so production runs show the exact render command used per clip.
-  const cmd = `ffmpeg -i "${inputPath}" -vf "ass=${assPath}" -threads 1 -c:v libx264 -preset veryfast -crf 23 -c:a copy -movflags +faststart "${outputPath}" -y`;
+  const cmd = `ffmpeg -i "${inputPath}" -vf "ass=${assPath}" -c:v libx264 -preset veryfast -crf 23 -c:a copy -movflags +faststart "${outputPath}" -y`;
   console.log(`[captions] ffmpeg: ${cmd}`);
-  try {
-    await execAsync(cmd, { timeout: 10 * 60 * 1000 });
-  } catch (err) {
-    // Surface ffmpeg's own stderr (err.stderr) so the real cause is visible.
-    const raw = err && err.stderr ? err.stderr.toString() : (err ? err.message : '');
-    for (const l of raw.split('\n')) { if (l.trim()) console.log('[captions] ffmpeg stderr: ' + l); }
-    const summary = raw.trim().split('\n').filter((l) => l.trim());
-    throw new Error('ffmpeg caption burn failed: ' + (summary.length ? summary[summary.length - 1].slice(0, 300) : 'no stderr'));
-  }
+  await execAsync(cmd, { timeout: 10 * 60 * 1000 });
   return outputPath;
 }
 
