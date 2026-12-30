@@ -38,7 +38,7 @@ router.get('/usage', auth, async (req, res) => {
       .single();
     res.json({
       used: user?.clips_this_month || 0,
-      limit: 30,
+      limit: parseInt(process.env.USER_MONTHLY_LIMIT || '30', 10) || 30,
       resets_on: new Date(new Date().getFullYear(), new Date().getMonth() + 1, 1).toISOString(),
       plan: 'free'
     });
@@ -183,7 +183,7 @@ router.post('/:videoId/upload', auth, upload.single('file'), async (req, res) =>
   }
 });
 
-// Process a YouTube URL (auth + 10/month usage limit)
+// Process a YouTube URL (signed-in user + monthly usage limit)
 // Pass { draft: true } to only create the video record (status 'draft') so the
 // user can configure Clip Settings before any processing starts.
 router.post('/youtube', auth, usageLimit, async (req, res) => {

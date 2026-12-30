@@ -2,7 +2,7 @@ const router = require('express').Router();
 const auth = require('../middleware/auth');
 const { getUsage, isGuestUser } = require('../services/usage');
 
-// GET /api/stats — clip allowance for the signed-in user (guest or not)
+// GET /api/stats — clip allowance for the signed-in user
 router.get('/', auth, async (req, res) => {
   try {
     const usage = await getUsage({

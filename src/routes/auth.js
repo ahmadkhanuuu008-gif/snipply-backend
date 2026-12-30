@@ -12,7 +12,16 @@ router.get('/me', auth, async (req, res) => {
     .select('id, email, plan, clips_this_month, created_at')
     .eq('id', req.user.id)
     .single();
-  res.json({ user: { id: req.user.id, email: req.user.email }, profile: profile || null });
+  res.json({
+    user: {
+      id: req.user.id,
+      email: req.user.email,
+      name: req.user.user_metadata?.full_name || req.user.user_metadata?.name || null,
+      avatar_url: req.user.user_metadata?.avatar_url || null,
+      provider: req.user.app_metadata?.provider || 'email',
+    },
+    profile: profile || null,
+  });
 });
 
 // POST /api/auth/delete-account — permanently remove the signed-in account

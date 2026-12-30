@@ -11,11 +11,12 @@ function intEnv(name, fallback) {
 }
 
 // All limit numbers come from env vars (requirement: configurable)
-function limitsFor(isGuest) {
+// Guest access is removed: every signed-in user gets the same monthly cap.
+function limitsFor() {
   return {
-    userLimit: isGuest ? intEnv('GUEST_MONTHLY_LIMIT', 30) : intEnv('USER_MONTHLY_LIMIT', 30),
-    ipLimit: isGuest ? intEnv('GUEST_IP_MONTHLY_LIMIT', 5) : 0,
-    dailyLimit: isGuest ? intEnv('GUEST_DAILY_LIMIT', 20) : 0,
+    userLimit: intEnv('USER_MONTHLY_LIMIT', 30),
+    ipLimit: 0,
+    dailyLimit: 0,
   };
 }
 
@@ -43,7 +44,7 @@ function nextResetIso() {
 // Atomically reserve one clip slot. Throws on RPC failure; caller must
 // refundSlot() if the job never gets queued.
 async function claimSlot({ userId, isGuest, ipHash }) {
-  const { userLimit, ipLimit, dailyLimit } = limitsFor(isGuest);
+  const { userLimit, ipLimit, dailyLimit } = limitsFor();
   const { data, error } = await supabase.rpc('claim_clip_slot', {
     p_user_id: userId,
     p_is_guest: isGuest,
@@ -80,7 +81,7 @@ async function getUsage({ userId, isGuest }) {
     .eq('period', period)
     .limit(1);
   const used = data?.[0]?.clips_used || 0;
-  const limit = limitsFor(isGuest).userLimit;
+  const limit = limitsFor().userLimit;
   return {
     clips_used: used,
     clips_limit: limit,
@@ -92,14 +93,8 @@ async function getUsage({ userId, isGuest }) {
 
 // Human message for a rejected claim
 function limitMessage(claim) {
-  if (claim.reason === 'daily_limit') {
-    return "Today's free guest clips are all used up. Try again tomorrow, or sign in for a bigger monthly limit.";
-  }
-  if (claim.reason === 'ip_limit') {
-    return `This network has used its ${claim.limit ?? ''} free guest clips this month. Sign in for your own limit — resets on the 1st.`;
-  }
   const limit = claim.limit ?? 30;
-  return `You have used your ${limit} free clips this month. Resets on the 1st. Snipply is free forever — come back next month!`;
+  return `You have used your ${limit} clips this month. Your limit resets on the 1st.`;
 }
 
 module.exports = {

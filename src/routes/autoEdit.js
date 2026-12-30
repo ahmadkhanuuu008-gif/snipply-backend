@@ -49,7 +49,17 @@ async function processAutoEdit(video, userId, exportSize) {
     const transcription = await transcribeAudio(wav);
     const words = (transcription.words || []).filter((w) => w.word && w.word.trim());
     if (!words.length) throw new Error('No speech found. Auto Edit needs a talking video with clear voice.');
-    await setStatus('adding_captions');
+    // Save transcript words so the live preview can sync real captions
+    // to the user's video while the final render is still running.
+    const previewWords = words.slice(0, 2000).map((w) => ({
+      word: String(w.word).trim(),
+      start: Math.round((w.start || 0) * 100) / 100,
+      end: Math.round((w.end || 0) * 100) / 100,
+    }));
+    await setStatus('adding_captions', {
+      settings: { ...(video.settings || {}), workflow: 'auto-edit', autoEditStyle: 'lime-pop',
+        exportSize, autoEditWords: previewWords, autoEditDuration: duration },
+    });
     const outPath = path.join(tmpDir, 'auto-edit.mp4');
     await renderAutoEdit({ inputPath, outputPath: outPath, words, duration, exportSize, tmpDir });
     await setStatus('finishing');
@@ -92,7 +102,7 @@ router.post('/:videoId/process', auth, usageLimit, async (req, res) => {
 router.get('/:videoId/status', auth, async (req, res) => {
   try {
     const { data: video } = await supabase.from('videos')
-      .select('id, status, error, clips_count, original_name, created_at')
+      .select('id, status, error, clips_count, original_name, created_at, settings')
       .eq('id', req.params.videoId).eq('user_id', req.user.id).single();
     if (!video) return res.status(404).json({ error: 'Video not found' });
     const { clipProgress } = require('../services/clipProgress');
@@ -103,7 +113,10 @@ router.get('/:videoId/status', auth, async (req, res) => {
         .order('created_at', { ascending: false }).limit(1);
       if (clips && clips[0]) { try { downloadUrl = await getSignedUrl(clips[0].file_key, 6 * 24 * 3600); } catch {} }
     }
-    res.json({ ...video, progress: clipProgress(video.status), downloadUrl });
+    const { settings, ...rest } = video;
+    res.json({ ...rest, progress: clipProgress(video.status), downloadUrl,
+      words: settings?.autoEditWords || null,
+      duration: settings?.autoEditDuration || null });
   } catch (err) { res.status(500).json({ error: err.message }); }
 });
 

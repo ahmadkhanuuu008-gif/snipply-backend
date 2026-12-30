@@ -85,6 +85,23 @@ function entryTag(anim, isFirst, seed = 0, cx = 360, cy = 900) {
     case 'launch': case 'letter-rush': return '{\\fscx60\\fscy60\\t(0,115,0.5,\\fscx112\\fscy112)\\t(115,240,0.7,\\fscx100\\fscy100)}';
     case 'blur-fade': case 'blur-reveal': case 'blur-unfold': case 'blur-lift': case 'fade':
       return '{\\blur12\\alpha&H90&\\t(0,310,0.5,\\blur0\\alpha&H00&)}';
+    case 'bouncy-drop': return `{${mv(0, -64, 260)}\\fad(40,0)\\fscy86\\t(200,320,0.6,\\fscy104)\\t(320,430,0.7,\\fscy100)}`;
+    case 'word-by-word': return '{\\fad(70,0)\\fscx92\\fscy92\\t(0,190,0.5,\\fscx100\\fscy100)}';
+    case 'wheel': return '{\\frz-14\\fscx80\\fscy80\\alpha&H60&\\t(0,300,0.45,\\frz0\\fscx100\\fscy100\\alpha&H00&)}';
+    case 'slide-down': return `{${mv(0, -48, 260)}\\fad(70,0)}`;
+    case 'bounce-left-in': return `{${mv(-72, 0, 300)}\\fad(50,0)\\fscx94\\t(240,360,0.6,\\fscx103)\\t(360,460,0.7,\\fscx100)}`;
+    case 'bounce-right-in': return `{${mv(72, 0, 300)}\\fad(50,0)\\fscx94\\t(240,360,0.6,\\fscx103)\\t(360,460,0.7,\\fscx100)}`;
+    case 'reveal': return '{\\clip(0,0,9999,0)\\t(0,300,0.5,\\clip(0,0,9999,9999))\\fad(60,0)}';
+    case 'fade-down': return `{${mv(0, -30, 300)}\\fad(160,0)}`;
+    case 'blur': case 'blur-word': return '{\\blur16\\alpha&H70&\\fscx94\\fscy94\\t(0,300,0.5,\\blur0\\alpha&H00&\\fscx100\\fscy100)}';
+    case 'hop': return `{\\move(${Math.round(cx)},${Math.round(cy + 22)},${Math.round(cx)},${Math.round(cy - 10)},0,170)\\fad(40,0)\\fscy90\\t(170,300,0.6,\\fscy100)}`;
+    case 'slide-right': return `{${mv(-56, 0, 260)}\\fad(70,0)}`;
+    case 'slide-upward': return `{${mv(0, 48, 260)}\\fad(70,0)}`;
+    case 'random': return seed % 3 === 0
+      ? '{\\frz-6\\fscx76\\fscy76\\t(0,260,0.45,\\frz0\\fscx104\\fscy104)\\t(260,380,0.7,\\fscx100\\fscy100)}'
+      : seed % 3 === 1
+        ? `{${mv(-58, -24, 270)}\\fad(50,0)}`
+        : '{\\blur10\\fscx122\\fscy88\\t(0,260,0.5,\\blur0\\fscx100\\fscy100)}';
     case 'flicker': return '{\\alpha&H60&\\t(0,70,0.7,\\alpha&H00&)\\t(70,130,0.7,\\alpha&H38&)\\t(130,220,0.6,\\alpha&H00&)}';
     case 'wave': return `{\\move(${Math.round(cx)},${Math.round(cy + 14)},${Math.round(cx)},${Math.round(cy - 4)},0,200)\\fad(70,0)}`;
     case 'typewriter-wipe': return '{\\clip(0,0,0,9999)\\t(0,290,0.6,\\clip(0,0,9999,9999))\\fad(40,0)}';
@@ -284,9 +301,11 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
         if (tpl.effect === 'keyword' && isKeyword(x.word)) {
           const ks = tpl.keywordScale ? Math.round(100 * (1 + tpl.keywordScale)) : 100;
           const ka = tpl.keywordScale ? Math.round(100 * (1 + tpl.keywordScale + 0.10)) : 100;
+          const accent = tpl.accentFont ? `\\fn${tpl.accentFont}${tpl.accentItalic ? '\\i1' : ''}` : '';
+          const reset = `{\\1c${primary}&\\fscx100\\fscy100\\fn${baseFont}\\i0}`;
           return j === i
-            ? `{${activeTag({ col: highlight, primary, sc: ka, stepMs: (stepEnd - stepStart) * 1000, wordMs: (w.end - w.start) * 1000 })}}${word}{\\1c${primary}&\\fscx100\\fscy100}`
-            : `{\\1c${highlight}&\\fscx${ks}\\fscy${ks}}${word}{\\1c${primary}&\\fscx100\\fscy100}`;
+            ? `{${accent}${activeTag({ col: highlight, primary, sc: ka, stepMs: (stepEnd - stepStart) * 1000, wordMs: (w.end - w.start) * 1000 })}}${word}${reset}`
+            : `{${accent}\\1c${highlight}&\\fscx${ks}\\fscy${ks}}${word}${reset}`;
         }
         if (j === i) {
           const col = tpl.box || tpl.chip ? hexToAss(tpl.boxText || '#000000', captionOpacity) : highlight;
@@ -317,7 +336,15 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 
       const maxLines2 = Math.max(1, Math.min(3, Math.round(Number(style.captionLines) || 1)));
       let text;
-      if (tpl.effect === 'stack') text = parts.join('\\N');
+      if (tpl.effect === 'keyword' && tpl.stack) {
+        const ki = e.words.findIndex((x) => isKeyword(x.word));
+        if (ki >= 0) {
+          const before = parts.slice(0, ki).join(' ');
+          const after = parts.slice(ki + 1).join(' ');
+          text = [before, parts[ki], after].filter(Boolean).join('\\N');
+        } else text = parts.join(' ');
+      }
+      else if (tpl.effect === 'stack') text = parts.join('\\N');
       else if (maxLines2 > 1) {
         const per = Math.max(1, tpl.per || 3); const rows = [];
         for (let k = 0; k < parts.length; k += per) rows.push(parts.slice(k, k + per).join(' '));
