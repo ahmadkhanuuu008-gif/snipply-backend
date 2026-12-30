@@ -483,8 +483,9 @@ async function burnCaptions(inputPath, assPath, outputPath) {
   } catch (err) {
     // Surface ffmpeg's own stderr (err.stderr) so the real cause is visible.
     const raw = err && err.stderr ? err.stderr.toString() : (err ? err.message : '');
-    const lines = raw.split('\n').filter((l) => l.trim()).slice(0, 12);
-    throw new Error(`ffmpeg caption burn failed (exit ${err && err.code}): ${lines.join(' | ')}`);
+    for (const l of raw.split('\n')) { if (l.trim()) console.log('[captions] ffmpeg stderr: ' + l); }
+    const summary = raw.trim().split('\n').filter((l) => l.trim());
+    throw new Error('ffmpeg caption burn failed: ' + (summary.length ? summary[summary.length - 1].slice(0, 300) : 'no stderr'));
   }
   return outputPath;
 }
