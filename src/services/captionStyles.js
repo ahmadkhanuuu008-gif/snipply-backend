@@ -220,6 +220,12 @@ function resolveCaptionStyle(name) {
 }
 
 function listCaptionStyles() {
+  // Ahmad 2026-12-31: remove ALL caption styles from the picker, leave it
+  // empty ready for the new banger styles. Definitions above stay only as a
+  // safe render fallback for old projects / Auto Edit; animations + fonts
+  // are unchanged and still listed by the API.
+  return [];
+  // eslint-disable-next-line no-unreachable
   return Object.entries(CAPTION_STYLES).filter(([,t])=>!t.hidden).map(([key, t]) => ({
     key, name: t.name, font: t.font, wordsPerLine: t.per,
     highlight: t.hi, highlight2: t.hi2, uppercase: !!t.upper,
