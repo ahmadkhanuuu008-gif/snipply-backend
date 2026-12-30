@@ -43,6 +43,24 @@ const fmt = (sec) => {
 };
 const esc = (s) => String(s).replace(/[{}]/g, '').replace(/\n/g, ' ');
 
+// Real Shamani semantic keyword colours: bad/negative = red,
+// good/positive = green, clue/insight = blue, everything else white.
+// Deterministic word lists (exact + stem prefixes); bad wins over clue
+// wins over good. Colour only — never size: a red word stays inline at
+// the same size as every other word, never a big middle hero.
+const SEMANTIC_BAD = new Set(('bad fail fails failed failing failure failures lose loses losing lost loss losses wrong mistake mistakes problem problems pain painful fear fears afraid scared danger dangerous kill kills killed killing death dead die dies hate hates stupid dumb waste wasted regret regrets struggle struggles suffering suffer stress stressed anxiety anxious depressed depression sick illness enemy enemies war destroy destroys destroyed ruin ruined trap traps scam scams lie lies lying liar cheat cheats cheating steal steals crime prison bankrupt bankruptcy crash crashed crisis disaster disasters trouble troubles terrible horrible awful worst negative never stop broke poor weak weakness lazy quit quits debt debts').split(' '));
+const SEMANTIC_GOOD = new Set(('good great best success successful succeed succeeds win wins winning winner winners money rich wealth wealthy profit profits growth grow grows growing freedom free strong strength happy happiness love loves health healthy opportunity opportunities achieve achieves achievement goal goals power powerful confident confidence smart genius amazing excellent perfect beautiful advantage advantages benefit benefits improve improves improved improvement progress rise rises rising million millions billion billions fortune lucky blessed peace energy positive').split(' '));
+const SEMANTIC_CLUE = new Set(('clue clues secret secrets key keys trick tricks lesson lessons learn learns learning idea ideas strategy strategies system systems habit habits truth reason reasons why how focus focused discipline disciplined rule rules step steps method methods plan plans think thinks thinking mindset knowledge wisdom advice tip tips hack hacks formula principles principle discover discovers understanding understand understands realize realizes remember important notice watch listen question questions answer answers solution solutions').split(' '));
+function semanticWordColor(word, semantic) {
+  if (!semantic) return null;
+  const w = String(word || '').toLowerCase().replace(/[^a-z]/g, '');
+  if (!w) return null;
+  if (SEMANTIC_BAD.has(w)) return semantic.bad;
+  if (SEMANTIC_CLUE.has(w)) return semantic.clue;
+  if (SEMANTIC_GOOD.has(w)) return semantic.good;
+  return null;
+}
+
 // Entry animation tag — the 56 animations watched in Samsaam's editor
 // 2026-12-30, recreated clean-room from the visible motion (panel order in
 // captionStyles.js). Each one moves differently: direction, distance,
@@ -103,6 +121,9 @@ function entryTag(anim, isFirst, seed = 0, cx = 360, cy = 900) {
     case 'blur-reveal-random': return blur(9, 300); // out-of-order reveal is per word (see parts)
     case 'blur-unfold': return '{\\blur10\\fscx52\\alpha&H70&\\t(0,320,0.5,\\blur0\\fscx100\\alpha&H00&)}'; // expanding reveal
     case 'blur-lift': return `{${mv(0, 36, 300)}\\blur10\\alpha&H70&\\t(0,300,0.5,\\blur0\\alpha&H00&)}`;
+    // Phrase-swap pop + motion-blur swing: whole phrase swings in from
+    // the left blurred and stretched, overshoots, settles sharp.
+    case 'motion-blur-swing': return `{${mv(-54, 14, 320)}\\frz-6\\blur9\\fscx118\\fscy92\\alpha&H70&\\t(0,200,0.5,\\frz2.5\\blur3\\fscx104\\fscy104\\alpha&H00&)\\t(200,340,0.65,\\frz0\\blur0\\fscx100\\fscy100)}`;
     case 'focus-settle': return '{\\blur5\\fscx107\\fscy107\\alpha&H40&\\t(0,300,0.5,\\blur0\\fscx100\\fscy100\\alpha&H00&)}'; // camera-focus settle
     case 'word-rise-blur': return `{${mv(0, 46, 290)}\\blur11\\alpha&H70&\\t(0,290,0.5,\\blur0\\alpha&H00&)}`;
     case 'letter-rush': return `{${mv(-66, 0, 200)}\\fad(40,0)}`;
@@ -139,6 +160,7 @@ function activeAnimExtra(anim) {
       return '\\blur9\\t(0,230,0.5,\\blur0)';
     case 'blur-unfold': return '\\blur8\\t(0,240,0.5,\\blur0)';
     case 'blur-lift': case 'word-rise-blur': return '\\blur10\\t(0,240,0.5,\\blur0)';
+    case 'motion-blur-swing': return '\\blur8\\frz-5\\t(0,150,0.5,\\blur2\\frz2)\\t(150,260,0.65,\\blur0\\frz0)';
     case 'focus-settle': return '\\blur4\\t(0,240,0.5,\\blur0)';
     case 'blur-and-sharpen': return '\\blur14\\t(0,280,0.5,\\blur0)';
     case 'flicker-in': return '\\alpha&HC0&\\t(0,40,0.7,\\alpha&H00&)\\t(40,85,0.7,\\alpha&H80&)\\t(85,150,0.6,\\alpha&H00&)';
@@ -282,14 +304,14 @@ function buildAssFile(destPath, whisperData, start, end, style = {}) {
     : tpl && tpl.backdrop ? hexToAss('#000000', 78)
     : tpl && tpl.pill ? hexToAss('#000000', 62)
     : hexToAss((tpl && tpl.outline) || '#000000', captionOpacity);
-  const backCol = tpl && tpl.glow ? hexToAss(tpl.hi, 55) : '&H7F000000';
+  const backCol = tpl && tpl.glow ? hexToAss(tpl.glowColor || tpl.hi, 55) : '&H7F000000';
 
   const fontSize = Math.max(6, Math.round(23 * (captionSize / 20) * scale * (tpl && tpl.scale ? tpl.scale : 1)));
   const outline = style.captionStroke != null && style.captionStroke !== ''
     ? Math.max(0, Math.round(fontSize * (clampNum(style.captionStroke, 0, 100, 0) / 100) * 0.30))
     : tpl && tpl.stroke ? Math.max(1, Math.round(fontSize * tpl.stroke * 0.35)) : Math.max(2, Math.round(5 * scale));
   const captionShadow = clampNum(style.captionShadow, 0, 100, 0);
-  const shadow = (tpl && tpl.glow ? Math.round(6 * scale)
+  const shadow = (tpl && tpl.halo ? Math.round(3 * scale) : tpl && tpl.glow ? Math.round(6 * scale)
     : Math.max(0, Math.round(fontSize * ((tpl && tpl.shadow) || 0.04))))
     + Math.round((captionShadow / 100) * 5 * scale);
   const marginH = Math.round(60 * (playW / 720));
@@ -377,6 +399,16 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
           word = `{\\fn${SHUFFLE_FONTS[(j + i) % SHUFFLE_FONTS.length]}}${word}{\\fn${baseFont}}`;
         }
         if (tpl.reveal && j > i) return `{\\alpha&HFF&}${word}{\\alpha&H00&}`;
+        if (tpl.effect === 'semantic') {
+          // Same size inline for every word (red included — never a hero).
+          // Spoken word: small motion-blur swing only (max 104%).
+          const sem = semanticWordColor(x.word, tpl.semantic);
+          const col = sem ? hexToAss(sem, captionOpacity) : primary;
+          if (j === i) {
+            return `{\\1c${col}&\\3c${hexToAss('#ffffff', 45)}&\\blur8\\frz-5\\fscx92\\fscy92\\t(0,150,0.5,\\blur1\\frz2\\fscx104\\fscy104)\\t(150,270,0.65,\\blur0\\frz0\\fscx100\\fscy100)}${word}{\\1c${primary}&\\3c${outlineCol}&\\fscx100\\fscy100\\frz0\\blur0}`;
+          }
+          return sem ? `{\\1c${col}&}${word}{\\1c${primary}&}` : word;
+        }
         if (tpl.effect === 'keyword' && isKeyword(x.word)) {
           const ks = tpl.keywordScale ? Math.round(100 * (1 + tpl.keywordScale)) : 100;
           const ka = tpl.keywordScale ? Math.round(100 * (1 + tpl.keywordScale + 0.10)) : 100;
@@ -462,6 +494,12 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
       if (tpl.effect === 'retro3d') {
         dialogues.push(`Dialogue: 0,${fmt(stepStart)},${fmt(stepEnd)},Snipply,,0,0,0,,{\\an5\\pos(${capX + 5},${capY + 5})\\1c${highlight2}&}${esc(e.words.map((x) => caseWord(x.word)).join(' '))}`);
       }
+      if (tpl.halo) {
+        // Big soft cyan/teal halo behind the phrase (no card): same phrase,
+        // blurred teal copy on layer 0, swinging/popping with the entry.
+        const haloText = esc(e.words.map((x) => caseWord(x.word)).join(' '));
+        dialogues.push(`Dialogue: 0,${fmt(stepStart)},${fmt(stepEnd)},Snipply,,0,0,0,,${entry.includes('\\move(') ? '{\\an5}' : ''}${entry}{\\1c${hexToAss(tpl.glowColor || '#00d9c0', 85)}&\\3c${hexToAss(tpl.glowColor || '#00d9c0', 85)}&\\bord7\\blur16\\alpha&H55&}${haloText}`);
+      }
       dialogues.push(`Dialogue: 1,${fmt(stepStart)},${fmt(stepEnd)},Snipply,,0,0,0,,${entry.includes('\\move(') ? '{\\an5}' : ''}${entry}${tilt}${text}`);
       if (tpl.effect === 'dot') {
         dialogues.push(`Dialogue: 2,${fmt(stepStart)},${fmt(stepEnd)},Snipply,,0,0,0,,{\\an5\\1c${highlight}&\\fscx70\\fscy70\\move(${capX},${Math.round(capY - fontSize * 1.15)},${capX},${Math.round(capY - fontSize * 0.92)},0,190)}●`);
@@ -487,4 +525,4 @@ async function burnCaptions(inputPath, assPath, outputPath) {
   return outputPath;
 }
 
-module.exports = { buildAssFile, burnCaptions, groupWords, hexToAss, CAPTION_FONTS };
+module.exports = { buildAssFile, burnCaptions, groupWords, hexToAss, CAPTION_FONTS, semanticWordColor };

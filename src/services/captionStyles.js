@@ -69,6 +69,7 @@ const CAPTION_ANIMATIONS = [
   { key: 'blur-reveal-random', name: 'Blur Reveal Random', group: 'Animations' },
   { key: 'blur-unfold', name: 'Blur Unfold', group: 'Animations' },
   { key: 'blur-lift', name: 'Blur Lift', group: 'Animations' },
+  { key: 'motion-blur-swing', name: 'Motion Blur Swing', group: 'Animations' },
   { key: 'focus-settle', name: 'Focus Settle', group: 'Animations' },
   { key: 'word-rise-blur', name: 'Word Rise Blur', group: 'Animations' },
   { key: 'letter-rush', name: 'Letter Rush', group: 'Animations' },
@@ -169,7 +170,12 @@ const CAPTION_STYLES = {
   foodie2: S('Foodie 2.0', 'Lobster Two', { per:3, effect:'keyword', stack:true, keywordScale:1.1, accentFont:'Anton', entry:'bounce', hi:'#ffffff', hi2:'#ffd400', text:'#ffffff', stroke:0.18, shadow:0.08, scale:1.15, posY:0.71, width:0.84 , upper:true }),
   wordbyword: S('Word by Word','Inter ExtraBold',{per:1,entry:'word-by-word',hi:'#ffffff',text:'#ffffff',stroke:0.15,shadow:0.08,scale:1.3,posY:0.71,width:0.84,activeScale:0.1}),
   ramish: S('Ramish', 'Lobster Two', { per:3, effect:'keyword', stack:true, keywordScale:1.2, accentFont:'Archivo Black', entry:'slide-down', hi:'#7a8b2f', hi2:'#22d3ee', text:'#ffffff', stroke:0.18, shadow:0.08, scale:1.1, posY:0.71, width:0.84  }),
-  realshamani: S('Real Shamani', 'Oswald', { per:3, effect:'keyword', stack:true, keywordScale:0.6, accentFont:'DM Serif Display', accentItalic:true, entry: 'word-by-word', hi: '#f59e0b', text:'#ffffff', stroke: 0.24, shadow: 0.08, upper:true, hidden:true, premium:true }),
+  // Real Shamani: Montserrat uppercase, centre-middle, NO card/backdrop,
+  // phrase-swap pop with motion-blur swing. Small tight white glow on the
+  // letters + big soft cyan/teal halo behind the phrase (captions.js halo
+  // layer). Semantic keyword colours, all words the SAME size inline —
+  // a red word is NEVER enlarged into a big middle hero (no stack).
+  realshamani: S('Real Shamani', 'Montserrat', { per:3, effect:'semantic', entry:'motion-blur-swing', upper:true, text:'#ffffff', hi:'#ffffff', hi2:'#22ff66', glow:true, glowColor:'#00d9c0', halo:true, semantic:{ bad:'#ff2a2a', good:'#22ff66', clue:'#2e9bff' }, stroke:0.18, shadow:0.08, scale:1.12, posY:0.5, width:0.84, activeScale:0.04 }),
   business: S('Business', 'Nunito', { per:3, effect:'keyword', stack:true, keywordScale:0.55, accentFont:'Playfair Display', accentItalic:true, entry: 'slide-up-words', hi: '#60a5fa', text:'#ffffff', stroke: 0.20, shadow: 0.08, hidden:true, premium:true }),
   tokyo: S('Tokyo', 'Londrina Solid', { per:3, effect:'keyword', stack:true, keywordScale:0.8, accentFont:'Londrina Solid', entry:'letter-rush', hi:'#2e7bff', text:'#ffffff', stroke:0.18, shadow:0.08, scale:1.2, posY:0.71, width:0.84  }),
   inkcard: S('Ink Card','Inter ExtraBold',{per:3,entry:'appear',hi:'#111111',text:'#111111',bg:'#ffffff',layout:'card',stroke:0,shadow:0.05,scale:1.05,posY:0.71,width:0.84}),
@@ -223,6 +229,7 @@ function listCaptionStyles() {
     accentItalic: !!t.accentItalic, textColor: t.text || '#ffffff',
     glow: !!t.glow, stroke: t.stroke || 0, shadow: t.shadow || 0, layout: t.layout || (t.stack?'stack-keyword':t.box?'box':t.pill?'pill':t.backdrop?'card':'line'), bg: t.bg || null, italic: !!t.italic, underline: !!t.underline, spacing: t.spacing || 0,
     scale: t.scale || 1, backdrop: !!t.backdrop, tilt: !!t.tilt, posY:t.posY||0.71, width:t.width||0.84, alignLeft:!!t.alignLeft,
+    semanticColors: t.semantic || null, glowColor: t.glowColor || null, halo: !!t.halo,
   }));
 }
 
