@@ -335,9 +335,9 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
   const posIn = style.captionPosition;
   const hasPos = posIn && Number.isFinite(posIn.x) && Number.isFinite(posIn.y);
   const clamp01 = (n) => Math.min(0.95, Math.max(0.05, n));
-  const capX = hasPos ? Math.round(clamp01(posIn.x) * playW) : Math.round(playW / 2);
+  const capX = hasPos ? Math.round(clamp01(posIn.x) * playW) : tpl && tpl.alignLeft ? Math.round(playW*0.08) : Math.round(playW / 2);
   const capY = hasPos ? Math.round(clamp01(posIn.y) * playH)
-    : Math.round(playH - marginV - fontSize * 0.55);
+    : tpl && tpl.posY ? Math.round(tpl.posY*playH) : Math.round(playH - marginV - fontSize * 0.55);
 
   for (const e of events) {
     if (!tpl || !Array.isArray(e.words) || !e.words.length) {
@@ -468,7 +468,7 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
   // Place caption lines (not the top auto-hook) at the caption centre.
   // Lines whose entry animation uses \move already carry their position;
   // \pos would conflict with \move, so only add it to the others.
-  const placement = `{\\an5\\pos(${capX},${capY})}`;
+  const placement = `{\\an${tpl && tpl.alignLeft && !hasPos ? 4 : 5}\\pos(${capX},${capY})}`;
   const body = dialogues.map((line) => (line.includes(',Snipply,') && !line.includes('\\move(')
     ? line.replace(/^((?:[^,]*,){9})/, (_, prefix) => prefix + placement) : line)).join('\n');
   fs.writeFileSync(destPath, header + body + '\n', 'utf8');
