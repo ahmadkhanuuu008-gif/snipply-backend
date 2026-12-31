@@ -1,5 +1,5 @@
 // Co-founder analytics + Policies. Separate from the public site.
-// Ahmad (owner) sees full data. Co-founder viewer (ANALYTICS_VIEWER_EMAILS)
+// Ahmad (owner) sees full data. Co-founder (ANALYTICS_COFOUNDER_EMAILS)
 // is view-only, masked emails, no admin rights anywhere. Writes: signing
 // the co-founder letter (own record) and owner-only signed-letter delete.
 const express = require('express');
@@ -107,7 +107,7 @@ router.get('/', auth, async (req, res) => {
     role,
     view_only: true,
     // Ahmad owner only: who/how many have analytics access. The field is
-    // omitted entirely for a viewer (Faizan) — not just hidden in the UI.
+    // omitted entirely for a co-founder (Faizan) — not just hidden in the UI.
     ...(owner ? { access: { count: accessPeople.length, people: accessPeople } } : {}),
     generated_at: new Date(now).toISOString(),
     totals: {
@@ -147,7 +147,7 @@ router.get('/', auth, async (req, res) => {
   });
 });
 
-// Policies: co-founder letter + signature. Only owner/viewer.
+// Policies: co-founder letter + signature. Only owner/co-founder.
 router.get('/policies', auth, async (req, res) => {
   const role = roleFor(req.user?.email);
   if (!role) return res.status(403).json({ error: 'This page is private.' });
@@ -195,7 +195,7 @@ router.post('/policies/sign', express.json({ limit: '1mb' }), auth, async (req, 
   res.json({ ok: true, signed_letter: data, notify });
 });
 
-// Delete a signed letter: Ahmad (owner) ONLY. Viewer/co-founder and
+// Delete a signed letter: Ahmad (owner) ONLY. Co-founder and
 // everyone else are blocked server-side, even if they call the API
 // directly — hiding the button in the UI is not the protection.
 router.delete('/policies/signed/:id', auth, async (req, res) => {
