@@ -6,7 +6,7 @@ const { promisify } = require('util');
 const execAsync = promisify(exec);
 const fs = require('fs');
 const { getAspectDimensions } = require('./ffmpeg');
-const { resolveCaptionStyle, applyCustomize, CAPTION_FONTS } = require('./captionStyles');
+const { resolveCaptionStyle, resolveAutoEditCaptionStyle, applyCustomize, CAPTION_FONTS } = require('./captionStyles');
 const { parseFont, firstColor } = require('./captionBanger');
 
 function groupWords(words, maxWords = 4, maxChars = 18) {
@@ -326,7 +326,7 @@ function bangerDialogues(e, tpl, ctx) {
 function buildAssFile(destPath, whisperData, start, end, style = {}) {
   const words = Array.isArray(whisperData?.words) ? whisperData.words : [];
   const segments = Array.isArray(whisperData?.segments) ? whisperData.segments : [];
-  const tpl = applyCustomize(resolveCaptionStyle(style.captionStyle), {
+  const tpl = applyCustomize(style.autoEdit ? resolveAutoEditCaptionStyle(style.captionStyle) : resolveCaptionStyle(style.captionStyle), {
     ...(style.customize || {}),
     font: style.customize?.font || style.font,
     textColor: style.customize?.textColor || style.textColor,

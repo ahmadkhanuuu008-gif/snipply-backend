@@ -12,6 +12,9 @@ const { getSignedUrl, uploadFile, downloadVideoFile } = require('../services/sto
 const { extractAudioWav, getVideoDuration } = require('../services/ffmpeg');
 const { transcribeAudio } = require('../services/whisper');
 const { renderAutoEdit } = require('../services/autoEdit');
+const { resolveAnyBangerStyle } = require('../services/captionBanger');
+// 'lime-pop' (default template) or any of the 48 caption-studio styles.
+const pickStyle = (v) => { const t = v && resolveAnyBangerStyle(String(v)); return t ? t.name : 'lime-pop'; };
 
 const MAX_DURATION = 180; // 3 min cap keeps free Railway render feasible
 let running = 0;
@@ -33,7 +36,7 @@ async function download(url, dest) {
   fs.writeFileSync(dest, Buffer.from(await resp.arrayBuffer()));
 }
 
-async function processAutoEdit(video, userId, exportSize) {
+async function processAutoEdit(video, userId, exportSize, captionStyle = 'lime-pop') {
   const setStatus = (status, extra = {}) => supabase.from('videos').update({ status, ...extra }).eq('id', video.id);
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'snipply-autoedit-'));
   try {
@@ -57,16 +60,16 @@ async function processAutoEdit(video, userId, exportSize) {
       end: Math.round((w.end || 0) * 100) / 100,
     }));
     await setStatus('adding_captions', {
-      settings: { ...(video.settings || {}), workflow: 'auto-edit', autoEditStyle: 'lime-pop',
+      settings: { ...(video.settings || {}), workflow: 'auto-edit', autoEditStyle: captionStyle,
         exportSize, autoEditWords: previewWords, autoEditDuration: duration },
     });
     const outPath = path.join(tmpDir, 'auto-edit.mp4');
-    await renderAutoEdit({ inputPath, outputPath: outPath, words, duration, exportSize, tmpDir });
+    await renderAutoEdit({ inputPath, outputPath: outPath, words, duration, exportSize, tmpDir, captionStyle });
     await setStatus('finishing');
     const fileKey = `clips/${userId}/${video.id}/auto-edit-${Date.now()}.mp4`;
     await uploadFile(fileKey, fs.createReadStream(outPath), 'video/mp4');
     const { error } = await supabase.from('clips').insert({
-      video_id: video.id, user_id: userId, title: 'Lime Pop Auto Edit', download_url: '',
+      video_id: video.id, user_id: userId, title: captionStyle === 'lime-pop' ? 'Lime Pop Auto Edit' : `${captionStyle} Auto Edit`, download_url: '',
       file_key: fileKey, start_time: 0, end_time: duration, virality_score: 0,
       duration, model: 'auto-edit',
     });
@@ -84,14 +87,15 @@ async function processAutoEdit(video, userId, exportSize) {
 router.post('/:videoId/process', auth, usageLimit(3), async (req, res) => {
   try {
     const exportSize = req.body && req.body.exportSize === '1080p' ? '1080p' : '720p';
+    const captionStyle = pickStyle(req.body && req.body.style);
     const { data: video } = await supabase.from('videos').select('*')
       .eq('id', req.params.videoId).eq('user_id', req.user.id).single();
     if (!video || !video.file_key) return res.status(404).json({ error: 'Uploaded video not found' });
     const active = ['queued', 'processing', 'uploading', 'transcribing', 'finding_moments', 'cutting_clips', 'adding_captions', 'finishing'];
     if (active.includes(video.status)) return res.status(409).json({ error: 'This video is already being edited' });
     await supabase.from('videos').update({ status: 'queued',
-      settings: { ...(video.settings || {}), workflow: 'auto-edit', autoEditStyle: 'lime-pop', exportSize } }).eq('id', video.id);
-    enqueue(() => processAutoEdit(video, req.user.id, exportSize));
+      settings: { ...(video.settings || {}), workflow: 'auto-edit', autoEditStyle: captionStyle, exportSize } }).eq('id', video.id);
+    enqueue(() => processAutoEdit(video, req.user.id, exportSize, captionStyle));
     res.json({ message: 'Auto Edit started', videoId: video.id, queued: queue.length });
   } catch (err) { res.status(500).json({ error: err.message }); }
 });

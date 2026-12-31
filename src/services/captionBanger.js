@@ -39,6 +39,15 @@ function bangerTemplate(name) {
   };
 }
 const BANGER_TEMPLATES = BANGER_NAMES.map(bangerTemplate);
+// Auto Edit keeps ALL 48 caption-studio styles selectable (picker/preview/
+// render there only); Captions page list stays the 8 above.
+const ALL_BANGER_NAMES = Object.keys(BANGER_STYLES);
+const ALL_BANGER_TEMPLATES = ALL_BANGER_NAMES.map(bangerTemplate);
+function resolveAnyBangerStyle(name) {
+  if (!name) return null;
+  const key = norm(name);
+  return ALL_BANGER_TEMPLATES.find((t) => t.key === key || norm(t.name) === key) || null;
+}
 function resolveBangerStyle(name) {
   if (!name) return null;
   const key = norm(name);
@@ -57,4 +66,5 @@ function listBangerStyles() {
   }));
 }
 module.exports = { BANGER_STYLES, BANGER_NAMES, BANGER_TEMPLATES, FONT_CODES,
+  ALL_BANGER_NAMES, ALL_BANGER_TEMPLATES, resolveAnyBangerStyle,
   parseFont, firstColor, resolveBangerStyle, listBangerStyles, norm };

@@ -4,7 +4,7 @@
 // src/services/captions.js. No third-party caption code or assets used.
 // Fonts fall back gracefully if not installed (see Dockerfile font note).
 
-const { BANGER_NAMES, listBangerStyles, resolveBangerStyle, BANGER_TEMPLATES } = require('./captionBanger');
+const { BANGER_NAMES, listBangerStyles, resolveBangerStyle, resolveAnyBangerStyle, BANGER_TEMPLATES } = require('./captionBanger');
 
 const CAPTION_FONTS = [
   'Anton','Archivo','Archivo Black','Arial','Asap','Asap Condensed','Assistant',
@@ -124,6 +124,13 @@ function listCaptionStyles() {
   return listBangerStyles();
 }
 
+// Auto Edit only: all 48 caption-studio styles resolve there, even though
+// the Captions page lists only the 8 kept styles. Unknown -> Risk Taker.
+function resolveAutoEditCaptionStyle(name) {
+  if (!name) return null;
+  return resolveAnyBangerStyle(name) || { ...BANGER_TEMPLATES[0] };
+}
+
 function listCaptionFonts() { return [...CAPTION_FONTS]; }
 function listCaptionAnimations() { return CAPTION_ANIMATIONS.map((a) => ({ ...a })); }
 
@@ -154,6 +161,6 @@ function applyCustomize(tpl, customize = {}) {
 
 module.exports = {
   CAPTION_STYLES, CAPTION_FONTS, CAPTION_ANIMATIONS, BANGER_NAMES,
-  resolveCaptionStyle, listCaptionStyles, listCaptionFonts,
+  resolveCaptionStyle, resolveAutoEditCaptionStyle, listCaptionStyles, listCaptionFonts,
   listCaptionAnimations, applyCustomize,
 };

@@ -92,14 +92,17 @@ async function buildPlan(words, duration) {
   return plan;
 }
 
-function buildAss(plan, W, H, duration) {
+function buildAss(plan, W, H, duration, limeCaptions = true) {
   const u = W / 720; // unit scale from measured 720-wide reference
   const giantSize = Math.round(Math.min(165, 720 * 0.92 / Math.max(4, (plan.giantWord || '').length * 0.60)) * u);
   const head = `[Script Info]\nScriptType: v4.00+\nPlayResX: ${W}\nPlayResY: ${H}\nWrapStyle: 2\nScaledBorderAndShadow: yes\n\n[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\nStyle: AE,Archivo Black,48,${hexToAss('#FFFFFF')},${hexToAss('#FFFFFF')},${hexToAss('#000000')},${hexToAss('#000000', 128)},-1,0,0,0,100,100,0,0,1,0,1,7,0,0,0,1\n\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n`;
   const ev = [];
   const pop = (ms) => `\\fscx55\\fscy55\\alpha&H40&\\t(0,${ms},0.45,\\fscx108\\fscy108\\alpha&H00&)\\t(${ms},${ms + 90},0.7,\\fscx100\\fscy100)`;
   // Lime Pop phrases: reveal word-by-word, layout stable via alpha placeholders.
-  plan.phrases.forEach((p, pi) => {
+  // Skipped when a caption-studio style is picked: its captions render via
+  // captions.buildAssFile (exact spec) as a second ASS pass; Auto Edit
+  // zooms/grade/graphics/SFX stay.
+  if (limeCaptions) plan.phrases.forEach((p, pi) => {
     const payoff = p.start >= plan.t.payoffStart;
     const kwWord = p.words[p.keyword].word.replace(/[.!?,]+$/, '');
     const kwSize = Math.round(Math.min(165, (W * 0.86) / Math.max(4, kwWord.length * 0.60) / u, Math.max(92, 720 / Math.max(4, kwWord.length * 0.60))) * u);
@@ -151,7 +154,7 @@ function buildAss(plan, W, H, duration) {
   });
   // Payoff: big lime end keyword, like the preview's final VIRAL-style word.
   const lastPhrase = plan.phrases[plan.phrases.length - 1];
-  if (lastPhrase) {
+  if (limeCaptions && lastPhrase) {
     const payoffWord = lastPhrase.words[lastPhrase.keyword].word.replace(/[.!?,]+$/, '');
     const payoffSize = Math.round(Math.max(110, Math.min(190, 720 / Math.max(4, payoffWord.length * 0.58))) * u);
     ev.push(`Dialogue: 4,${fmt(t.payoffStart)},${fmt(duration)},AE,,0,0,0,,{\\an5\\pos(${Math.round(W/2)},${Math.round(H*0.79)})\\fs${payoffSize}\\1c${hexToAss(LIME)}\\bord${Math.round(3*u)}\\3c${hexToAss(LIME,120)}\\blur0${pop(170)}}${esc(title(payoffWord))}`);
@@ -169,11 +172,20 @@ function zoomExpr(plan, duration) {
   return expr;
 }
 
-async function renderAutoEdit({ inputPath, outputPath, words, duration, exportSize = '720p', tmpDir }) {
+async function renderAutoEdit({ inputPath, outputPath, words, duration, exportSize = '720p', tmpDir, captionStyle = 'lime-pop' }) {
   const W = exportSize === '1080p' ? 1080 : 720, H = exportSize === '1080p' ? 1920 : 1280;
   const plan = await buildPlan(words, duration);
   const assPath = path.join(tmpDir, 'autoedit.ass');
-  fs.writeFileSync(assPath, buildAss(plan, W, H, duration));
+  const limeCaptions = !captionStyle || captionStyle === 'lime-pop';
+  fs.writeFileSync(assPath, buildAss(plan, W, H, duration, limeCaptions));
+  let captionAssPath = null;
+  if (!limeCaptions) {
+    captionAssPath = path.join(tmpDir, 'autoedit-captions.ass');
+    const { buildAssFile } = require('./captions');
+    if (!buildAssFile(captionAssPath, { words }, 0, duration,
+      { captionStyle, autoEdit: true, aspectRatio: '9:16', captionSize: 20,
+        captionPosition: { x: 0.5, y: 0.71 } })) captionAssPath = null;
+  }
   // Decode SFX
   const sfxFiles = {};
   for (const name of [...new Set(plan.sfx.map((s) => s.name))]) {
@@ -191,7 +203,10 @@ async function renderAutoEdit({ inputPath, outputPath, words, duration, exportSi
     `[base0]eq=brightness=-0.28:saturation=0.7:enable='between(t,${t.circleStart.toFixed(2)},${t.circleEnd.toFixed(2)})'[base]`,
     `[fg]crop=${r*2}:${r*2}:${Math.round(cx-r)}:${Math.round(cy-r)},format=rgba,geq=r='r(X,Y)':g='g(X,Y)':b='b(X,Y)':a='if(lte(pow(X-${r},2)+pow(Y-${r},2),pow(${r},2)),255,0)':enable='between(t,${t.circleStart.toFixed(2)},${t.circleEnd.toFixed(2)})'[circ]`,
     `[base][circ]overlay=${Math.round(cx-r)}:${Math.round(cy-r)}:enable='between(t,${t.circleStart.toFixed(2)},${t.circleEnd.toFixed(2)})'[v1]`,
-    `[v1]ass=${assPath.replace(/\\/g, '/').replace(/:/g, '\\:')}[vout]`,
+    `[v1]ass=${assPath.replace(/\\/g, '/').replace(/:/g, '\\:')}[v2]`,
+    captionAssPath
+      ? `[v2]ass=${captionAssPath.replace(/\\/g, '/').replace(/:/g, '\\:')}[vout]`
+      : `[v2]null[vout]`,
   ];
   const inputs = ['-i', inputPath];
   const sfxInputs = Object.entries(sfxFiles);
