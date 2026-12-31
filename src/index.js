@@ -35,6 +35,8 @@ app.use('/api/auto-edit', require('./routes/autoEdit'));
 app.use('/api/social', require('./routes/social'));
 app.use('/api/thumbnails', require('./routes/thumbnails'));
 app.use('/api/reframe', require('./routes/reframe'));
+// Private co-founder analytics (view-only, allowlisted emails, no nav link)
+app.use('/api/admin-analytics', require('./routes/adminAnalytics'));
 
 // Start the video processing worker (BullMQ consumer) in this process
 try {
