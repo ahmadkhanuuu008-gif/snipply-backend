@@ -1,7 +1,9 @@
 // Reframe layouts: exact output size for every ratio/layout/crop combo.
 // Layouts: fill | fit | split | three | four | screenshare | gameplay
-// Crop (pre-crop of source): original | 4:3 | 1:1, face-centered when a
+// Crop (pre-crop of source): original | 4:3 | 1:1, face-tracked when a
 // MediaPipe track is available, otherwise centered.
+// Safe-zone framing: eyeline upper third (~32%), face ~47% across (clear of
+// right-side buttons), nothing important in top/bottom UI zones.
 const { buildReframeChain } = require('./reframe');
 
 const RATIOS = { '9:16': [1080, 1920], '16:9': [1920, 1080], '1:1': [1080, 1080], '4:5': [1080, 1350] };
@@ -24,14 +26,21 @@ function sourceRegion(iw, ih, crop, track) {
   if (h > ih) { h = ih; w = ih * ar; }
   w = even(w); h = even(h);
   const c = faceCenter(track);
-  return { x: even(clamp(c.x * iw - w / 2, 0, iw - w)), y: even(clamp(c.y * ih - h / 2, 0, ih - h)), w, h };
+  const vertical = h > w;
+  return {
+    x: even(clamp(c.x * iw - w * (vertical ? 0.47 : 0.5), 0, iw - w)),
+    // faceCenter y is box center; eyes are a bit above it, target upper third
+    y: even(clamp((c.y - 0.03) * ih - h * (vertical ? 0.32 : 0.42), 0, ih - h)),
+    w, h,
+  };
 }
 
 // One cell: crop sub-region of the source region, scale-to-fill cell size.
 function cell(region, sub, cw, ch) {
   const sx = even(region.x + sub.x * region.w), sy = even(region.y + sub.y * region.h);
   const sw = even(sub.w * region.w), sh = even(sub.h * region.h);
-  return `crop=${sw}:${sh}:${sx}:${sy},scale=${cw}:${ch}:force_original_aspect_ratio=increase:flags=lanczos,crop=${cw}:${ch},setsar=1`;
+  const vx = ch > cw ? 0.47 : 0.5, vy = ch > cw ? 0.35 : 0.5;
+  return `crop=${sw}:${sh}:${sx}:${sy},scale=${cw}:${ch}:force_original_aspect_ratio=increase:flags=lanczos,crop=${cw}:${ch}:(iw-${cw})*${vx}:(ih-${ch})*${vy},setsar=1`;
 }
 
 async function buildLayoutFilter({ ratio, layout, crop, iw, ih, fps = 30, track = null }) {
@@ -50,7 +59,7 @@ async function buildLayoutFilter({ ratio, layout, crop, iw, ih, fps = 30, track 
     return `[0:v]split=2[bg][fg];` +
       `[bg]${cell(region, full, W, H)},boxblur=40:2,eq=brightness=-0.08[bgb];` +
       `[fg]crop=${region.w}:${region.h}:${region.x}:${region.y},scale=${W}:${H}:force_original_aspect_ratio=decrease:flags=lanczos,setsar=1[fgs];` +
-      `[bgb][fgs]overlay=(W-w)/2:(H-h)/2,setsar=1[vout]`;
+      `[bgb][fgs]overlay=(W-w)/2:(H-h)*0.35,setsar=1[vout]`;
   }
   if (layout === 'split' || layout === 'three') {
     const n = layout === 'split' ? 2 : 3;
@@ -80,8 +89,9 @@ async function buildLayoutFilter({ ratio, layout, crop, iw, ih, fps = 30, track 
   const camW = even(W * (layout === 'screenshare' ? 0.34 : 0.28));
   const camH = even(camW * 4 / 3);
   const margin = even(Math.min(W, H) * 0.03);
-  const ox = layout === 'screenshare' ? W - camW - margin : margin;
-  const oy = layout === 'screenshare' ? H - camH - margin : margin;
+  // Face cam in the safe zone: never bottom (description) or right (buttons).
+  const ox = margin;
+  const oy = even(H * 0.14);
   const c = faceCenter(track);
   const camSide = Math.min(region.w, region.h);
   const camRegion = {

@@ -8,6 +8,12 @@
 //     so the crop glides after the speaker without per-frame re-encoding hacks.
 //  3. If tracking is unavailable (no mediapipe / no face found), we fall back
 //     to a centered crop — output still matches the chosen aspect ratio.
+//
+// Safe-zone framing (vertical short-form, e.g. Reels/Shorts/TikTok):
+//  - Eyeline in the upper third (~32% from top), never dead-center/down low.
+//  - Face slightly left of center (~47%) so it stays clear of the right-side
+//    action buttons; captions/hook text then sit in the safe middle band,
+//    clear of the top UI and the bottom description/buttons zones.
 const { execFile } = require('child_process');
 const { promisify } = require('util');
 const path = require('path');
@@ -83,11 +89,14 @@ function smoothTrack(track, windowSec = 1.2, maxPoints = 24) {
 function cropExpressions(points, { cw, ch, iw, ih, fps }) {
   const clampX = (v) => Math.min(Math.max(0, v), Math.max(0, iw - cw));
   const clampY = (v) => Math.min(Math.max(0, v), Math.max(0, ih - ch));
+  const vertical = ch > cw;
+  const faceX = vertical ? 0.47 : 0.5;   // clear of right-side buttons
+  const eyeY = vertical ? 0.32 : 0.42;   // eyeline upper third, not center
   const pts = points.map((p) => ({
     n: Math.max(0, Math.round(p.t * fps)),
-    // face box (normalized center/size) → top-left crop origin, face centered
-    x: clampX((p.x + p.w / 2) * iw - cw / 2),
-    y: clampY((p.y + p.h / 2) * ih - ch / 2),
+    // eyes sit ~35% down the face box; place that line at eyeY of the crop
+    x: clampX((p.x + p.w / 2) * iw - cw * faceX),
+    y: clampY((p.y + p.h * 0.35) * ih - ch * eyeY),
   }));
   // de-duplicate frame numbers (keep last)
   const dedup = [];
@@ -122,8 +131,9 @@ async function buildReframeChain(opts) {
   const ar = ASPECT_AR[ratio] || ASPECT_AR['9:16'];
   const { cw, ch } = targetCropSize(iw, ih, ar);
 
-  let xExpr = String(Math.round((iw - cw) / 2));
-  let yExpr = String(Math.round((ih - ch) / 2));
+  const vertical = ch > cw;
+  let xExpr = String(Math.round((iw - cw) * (vertical ? 0.47 : 0.5)));
+  let yExpr = String(Math.round((ih - ch) * (vertical ? 0.35 : 0.5)));
 
   if (followFace && opts.track) {
     const smoothed = smoothTrack(opts.track);
