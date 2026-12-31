@@ -87,6 +87,8 @@ router.post('/generate', auth, async (req, res) => {
   try {
     const prompt = String(req.body?.prompt || '').trim().slice(0, 1200);
     const title = String(req.body?.title || '').trim().slice(0, 80);
+    const vertical = req.body?.ratio === '9:16';
+    const faceIncluded = req.body?.faceIncluded === true;
     if (!prompt) return res.status(400).json({ error: 'Describe your thumbnail first.' });
     const creds = await getCreds(req.user.id);
     if (!creds) return res.status(400).json({ error: 'Connect Cloudflare first: paste your Account ID and Workers AI token above.', code: 'cloudflare_not_connected' });
@@ -94,16 +96,20 @@ router.post('/generate', auth, async (req, res) => {
     // action, colors and setting must match exactly; style rules after.
     // Title is added later by the frontend canvas, so the image itself
     // must stay text-free with clear space where the title will sit.
-    const titleSpace = title
-      ? 'Composition like a professional YouTube thumbnail: the person/subject large on the RIGHT side of the frame, pointing or looking toward the left/center object; the main object (car/product/thing) large in the center-left; keep the left-middle area over the scene clear and uncluttered for a big bold yellow title with black outline that will be added later by software (do not draw the title).'
-      : 'Composition like a professional YouTube thumbnail: the person/subject large on the RIGHT side pointing or looking toward the left/center object, main object large in the center-left, balanced wide 16:9.';
-    const fullPrompt = `${prompt}. Follow this description exactly: same subject, same action and pose, same colors, same setting and background, nothing extra added and nothing important removed. Clean professional YouTube thumbnail, wide 16:9, one bold simple subject, high contrast, vibrant but accurate colors, sharp focus, clear readable shapes at small size. ${titleSpace} Absolutely no text, no words, no letters, no numbers, no captions, no watermark, no logo, no border.`;
+    const shape = vertical ? 'vertical 9:16 YouTube Shorts thumbnail, tall portrait composition' : 'wide 16:9 YouTube thumbnail';
+    const titleSpace = vertical
+      ? 'Keep the top area simple, darker and uncluttered as empty space for a big title added later; main subject large in the lower two thirds, pointing or looking up toward the title.'
+      : 'Person or main subject large on the right side, pointing or looking toward the object in the center-left; keep the left-middle simple, darker and uncluttered as empty space for a big title added later.';
+    const faceSpace = faceIncluded
+      ? (vertical ? ' Leave the lower-right corner area clear and simple: the creator face photo will be placed there later, so do not put another close-up face there.' : ' Leave the right side clear and simple: the creator face photo will be placed there later, so do not put another close-up face there.')
+      : '';
+    const fullPrompt = `${prompt}. Follow this description exactly: same subject, same action and pose, same colors, same setting and background, nothing extra added and nothing important removed. Clean professional ${shape}, one bold simple subject, high contrast, vibrant but accurate colors, sharp focus, clear readable shapes at small size. ${titleSpace}${faceSpace} Absolutely no text, no words, no letters, no numbers, no captions, no watermark, no logo, no border.`;
     const call = (body) => fetch(`https://api.cloudflare.com/client/v4/accounts/${creds.accountId}/ai/run/${MODEL}`, {
       method: 'POST',
       headers: { Authorization: `Bearer ${creds.apiToken}`, 'Content-Type': 'application/json' },
       body: JSON.stringify(body), signal: AbortSignal.timeout(120000),
     });
-    let cf = await call({ prompt: fullPrompt, steps: 6, width: 1024, height: 576 });
+    let cf = await call({ prompt: fullPrompt, steps: 6, width: vertical ? 576 : 1024, height: vertical ? 1024 : 576 });
     let body = await cf.json().catch(() => null);
     if (!cf.ok || !body?.result?.image) {
       // Some accounts/models reject size params — retry plain.
@@ -119,7 +125,7 @@ router.post('/generate', auth, async (req, res) => {
           : 'Cloudflare could not generate that image. Check your token has Workers AI permission, then try again.',
       });
     }
-    res.json({ image: `data:image/jpeg;base64,${body.result.image}`, model: MODEL, source: creds.source });
+    res.json({ image: `data:image/jpeg;base64,${body.result.image}`, model: MODEL, source: creds.source, ratio: vertical ? '9:16' : '16:9' });
   } catch { res.status(500).json({ error: 'Thumbnail generation failed. Try again.' }); }
 });
 
