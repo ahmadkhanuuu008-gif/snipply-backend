@@ -5,7 +5,7 @@
 
 const CAPTION_LANGUAGES = [
   'English', 'Spanish', 'French', 'German', 'Portuguese', 'Italian', 'Dutch',
-  'Russian', 'Hindi', 'Japanese', 'Korean', 'Chinese', 'Arabic', 'Urdu',
+  'Russian', 'Hindi', 'Japanese', 'Korean', 'Chinese', 'Arabic', 'Urdu', 'Hinglish',
 ];
 
 let groqClient = null;
@@ -13,6 +13,18 @@ function getGroq() {
   if (!process.env.GROQ_API_KEY) return null;
   if (!groqClient) groqClient = new (require('groq-sdk'))({ apiKey: process.env.GROQ_API_KEY });
   return groqClient;
+}
+
+const isHinglish = (language) => /^hinglish$/i.test(String(language || '').trim());
+// Hinglish = Hindi/Urdu speech written in Roman letters ("aap kaise ho"),
+// keeping English words as English. Never Devanagari / Urdu script.
+function translatePrompt(lines, language) {
+  const task = isHinglish(language)
+    ? 'Rewrite each caption line in Hinglish: Hindi/Urdu words in Roman (Latin) letters exactly like people type them, e.g. "aap kaise ho", "mujhe ye video bahut pasand hai". Keep English words in English. Do NOT translate Hindi/Urdu into English and do NOT use Devanagari or Urdu script — Roman letters only.'
+    : `Translate each caption line to ${language}. Keep meaning, keep it short for subtitles.`;
+  return `${task} Return ONLY JSON: {"lines":["...", "..."]} with exactly ` +
+    `${lines.length} lines, same order.\n\n` +
+    lines.map((l, i) => `${i + 1}. ${l}`).join('\n').slice(0, 12000);
 }
 
 async function translateLinesGroq(lines, language) {
@@ -23,11 +35,7 @@ async function translateLinesGroq(lines, language) {
     model,
     messages: [{
       role: 'user',
-      content:
-        `Translate each caption line to ${language}. Keep meaning, keep it short ` +
-        `for subtitles. Return ONLY JSON: {"lines":["...", "..."]} with exactly ` +
-        `${lines.length} lines, same order.\n\n` +
-        lines.map((l, i) => `${i + 1}. ${l}`).join('\n').slice(0, 12000),
+      content: translatePrompt(lines, language),
     }],
     temperature: 0.3,
     response_format: { type: 'json_object' },
@@ -44,11 +52,7 @@ async function translateLinesGemini(lines, language) {
   const { GoogleGenerativeAI } = require('@google/generative-ai');
   const genAI = new GoogleGenerativeAI(process.env.GEMINI_API_KEY);
   const model = genAI.getGenerativeModel({ model: process.env.GEMINI_MODEL || 'gemini-2.0-flash' });
-  const result = await model.generateContent(
-    `Translate each caption line to ${language}. Return ONLY JSON ` +
-    `{"lines":[...]} with exactly ${lines.length} lines, same order.\n\n` +
-    lines.map((l, i) => `${i + 1}. ${l}`).join('\n').slice(0, 12000)
-  );
+  const result = await model.generateContent(translatePrompt(lines, language));
   const text = result.response.text().replace(/```json|```/g, '').trim();
   const parsed = JSON.parse(text);
   if (!Array.isArray(parsed.lines) || parsed.lines.length !== lines.length) {
@@ -103,4 +107,4 @@ async function translateWhisperData(whisperData, language) {
   };
 }
 
-module.exports = { CAPTION_LANGUAGES, translateWhisperData };
+module.exports = { CAPTION_LANGUAGES, translateWhisperData, translatePrompt, isHinglish };

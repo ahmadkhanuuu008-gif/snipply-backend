@@ -172,7 +172,7 @@ function zoomExpr(plan, duration) {
   return expr;
 }
 
-async function renderAutoEdit({ inputPath, outputPath, words, duration, exportSize = '720p', tmpDir, captionStyle = 'lime-pop' }) {
+async function renderAutoEdit({ inputPath, outputPath, words, duration, exportSize = '720p', tmpDir, captionStyle = 'lime-pop', customize = {} }) {
   const W = exportSize === '1080p' ? 1080 : 720, H = exportSize === '1080p' ? 1920 : 1280;
   const plan = await buildPlan(words, duration);
   const assPath = path.join(tmpDir, 'autoedit.ass');
@@ -183,8 +183,8 @@ async function renderAutoEdit({ inputPath, outputPath, words, duration, exportSi
     captionAssPath = path.join(tmpDir, 'autoedit-captions.ass');
     const { buildAssFile } = require('./captions');
     if (!buildAssFile(captionAssPath, { words }, 0, duration,
-      { captionStyle, autoEdit: true, aspectRatio: '9:16', captionSize: 20,
-        captionPosition: { x: 0.5, y: 0.71 } })) captionAssPath = null;
+      { captionStyle, autoEdit: true, aspectRatio: '9:16',
+        captionPosition: { x: 0.5, y: 0.71 }, ...customize })) captionAssPath = null;
   }
   // Decode SFX
   const sfxFiles = {};

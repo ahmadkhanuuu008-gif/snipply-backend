@@ -77,8 +77,10 @@ const LANGUAGES = [
 ];
 
 const SPOKEN_LANGUAGE_CODES = new Set(LANGUAGES.map((l) => l.code));
-// Written (translation) targets: everything except "auto detect"
-const WRITTEN_LANGUAGE_CODES = new Set(LANGUAGES.filter((l) => l.code !== 'auto').map((l) => l.code));
+// Written (translation) targets: everything except "auto detect", plus
+// Hinglish (Hindi/Urdu speech in Roman letters, e.g. "aap kaise ho") —
+// a written form only, never a Whisper spoken-language code.
+const WRITTEN_LANGUAGE_CODES = new Set([...LANGUAGES.filter((l) => l.code !== 'auto').map((l) => l.code), 'hinglish']);
 
 const clampInt = (v, min, max, dflt) => {
   if (v === undefined || v === null || v === '') return dflt;
@@ -285,8 +287,10 @@ function validateSettings(input) {
     captionsEnabled, captionStyle,
     captionSize: clampInt(s.captionSize, 10, 40, 20),
     captionOpacity: clampInt(s.captionOpacity, 0, 100, 100),
-    captionShadow: clampInt(s.captionShadow, 0, 100, 0),
-    captionLines: clampInt(s.captionLines, 1, 3, 1),
+    captionShadow: s.captionShadow === undefined || s.captionShadow === null || s.captionShadow === ''
+      ? null : clampInt(s.captionShadow, 0, 100, null),
+    captionLines: s.captionLines === undefined || s.captionLines === null || s.captionLines === '' || Number(s.captionLines) === 0
+      ? null : clampInt(s.captionLines, 1, 3, null),
     captionStroke: s.captionStroke === undefined || s.captionStroke === null || s.captionStroke === ''
       ? null : clampInt(s.captionStroke, 0, 100, null),
     captionItalic: s.captionItalic === undefined || s.captionItalic === null ? null : asBool(s.captionItalic, false),
@@ -300,9 +304,13 @@ function validateSettings(input) {
     captionX, captionY,
     captionBackground,
     captionEffect,
-    textColor: normHex(s.textColor, '#ffffff'),
+    textColor: normHex(s.textColor, null), // null = exact style colour (no override)
     highlightColor: normHex(s.highlightColor, null),
     font: sanitizeFont(s.font),
+    primaryFont: sanitizeFont(s.primaryFont),
+    secondaryFont: sanitizeFont(s.secondaryFont),
+    captionWordSpacing: clampInt(s.captionWordSpacing, 0, 40, 0),
+    captionLineSpacing: clampInt(s.captionLineSpacing, 60, 160, 100),
     fontWeight: typeof s.fontWeight === 'string' ? s.fontWeight.slice(0, 20) : '',
     captionCase: ['asTyped', 'uppercase', 'lowercase'].includes(s.captionCase) ? s.captionCase : '',
     animation: typeof s.animation === 'string' ? s.animation.replace(/[^A-Za-z0-9 _-]/g, '').slice(0, 40) : '',

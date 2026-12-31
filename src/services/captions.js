@@ -244,17 +244,36 @@ const scramble = (word, seed) => word.split('').map((c, i) =>
 // outline approximations, spread/sweep are approximated/omitted.
 function bangerDialogues(e, tpl, ctx) {
   const { capX, capY, playW, playH, captionSize, captionOpacity, fmt, esc } = ctx;
-  const { anim, lines: spec, frame } = tpl.banger;
+  const ov = ctx.ov || {};
+  const { anim: specAnim, lines: spec, frame } = tpl.banger;
+  const anim = ov.animation || specAnim;
   const k = Math.min(playW / 360, playH / 180) * (captionSize / 20);
+  const heroIdx = spec.reduce((a, l, i) => (l[2] > spec[a][2] ? i : a), 0);
   const total = spec.reduce((a, l) => a + l[0].split(' ').length, 0);
   let used = 0, cum = 0;
-  const layout = spec.map((l) => {
+  let layout = spec.map((l, li) => {
     const sm = l[0].split(' '); cum += sm.length;
     const to = Math.round((cum / total) * e.words.length);
     const ws = e.words.slice(used, to).map((w, i) => ({ ...w, acc: (sm[i] || '').endsWith('*'), gi: used + i }));
-    used = to; return { l, ws };
+    used = to; return { l, ws, li };
   }).filter((x) => x.ws.length);
-  const still = anim === 'karaoke' || anim === 'mark' || anim === 'box';
+  // Lines override: regroup the page words into 1/2/3 rows (row style =
+  // spec lines in order, last repeats), stacked around the centre.
+  if (ov.lines && ov.lines !== spec.length) {
+    const flat = layout.flatMap((x) => x.ws);
+    const L = Math.max(1, Math.min(3, ov.lines));
+    const maxSize = Math.max(...spec.map((l) => l[2]));
+    layout = [];
+    for (let r = 0; r < L; r++) {
+      const ws = flat.slice(Math.round((r * flat.length) / L), Math.round(((r + 1) * flat.length) / L));
+      if (!ws.length) continue;
+      const src = spec[Math.min(r, spec.length - 1)];
+      const l = [...src]; l[4] = 0; l[5] = (r - (L - 1) / 2) * maxSize * 1.18;
+      layout.push({ l, ws, li: Math.min(r, spec.length - 1) });
+    }
+  }
+  const lineGap = (ov.lineSpacing || 100) / 100;
+  const still = !ov.animation && (specAnim === 'karaoke' || specAnim === 'mark' || specAnim === 'box');
   const out = [];
   e.words.forEach((w, i) => {
     const stepStart = i === 0 ? e.start : Math.max(e.start, w.start);
@@ -266,39 +285,76 @@ function bangerDialogues(e, tpl, ctx) {
         `{\\an5\\pos(${capX},${capY})\\1a&HFF&\\3c${hexToAss(frame)}&\\bord${Math.max(1, Math.round(1.2 * k))}\\shad0\\p1}` +
         `m ${-fx} ${-fy} l ${fx} ${-fy} l ${fx} ${fy} l ${-fx} ${fy}{\\p0}`);
     }
-    for (const { l, ws } of layout) {
+    for (const { l, ws, li } of layout) {
       const [, code, size, col, x, dy, ex = {}] = l;
       const f = parseFont(code, ex.w);
+      const roleFont = li === heroIdx ? (ov.primaryFont || ov.font) : ov.secondaryFont;
+      const family = roleFont && /^[A-Za-z0-9 _-]+$/.test(roleFont) ? roleFont : f.family;
+      const bold = ov.bold != null ? ov.bold : f.weight >= 600;
+      const italic = ov.italic != null ? ov.italic : f.italic;
+      const underline = ov.underline != null ? ov.underline : !!ex.ul;
       const fs = Math.max(6, Math.round(size * k));
       const sample = l[0].replace(/\*/g, '');
-      const caseFn = /[A-Z]/.test(sample) && sample === sample.toUpperCase()
-        ? (t) => t.toUpperCase()
-        : /[a-z]/.test(sample) && sample === sample.toLowerCase() ? (t) => t.toLowerCase() : (t) => t;
+      const caseFn = ov.case === 'uppercase' ? (t) => t.toUpperCase()
+        : ov.case === 'lowercase' ? (t) => t.toLowerCase()
+        : ov.case === 'asTyped' ? (t) => t
+        : /[A-Z]/.test(sample) && sample === sample.toUpperCase()
+          ? (t) => t.toUpperCase()
+          : /[a-z]/.test(sample) && sample === sample.toLowerCase() ? (t) => t.toLowerCase() : (t) => t;
       let fsp = Math.round((ex.ls || 0) * k);
-      if (ex.spread && ws.length > 1) {
+      if (ex.spread && ws.length > 1 && !ov.wordSpacing) {
         const est = ws.reduce((a, q) => a + q.word.length, 0) * size * 0.52;
         fsp += Math.max(0, Math.round(((ex.spread - est) / (ws.length - 1)) * k));
       }
-      const base = `\\an5\\pos(${Math.round(capX + x * k)},${Math.round(capY + dy * k)})` +
-        `\\fn${f.family}\\b${f.weight >= 600 ? 1 : 0}\\i${f.italic ? 1 : 0}\\fs${fs}\\fsp${fsp}` +
+      const lineX = Math.round(capX + x * k), lineY = Math.round(capY + dy * lineGap * k);
+      // Background override: box behind the whole line / active word.
+      if (ov.background === 'box' || ov.background === 'word') {
+        const chars = ov.background === 'box'
+          ? ws.reduce((a, q) => a + q.word.length + 1, 0)
+          : (ws.find((q) => q.gi === i)?.word.length || 0);
+        if (chars) {
+          const bw = Math.round(chars * fs * 0.34), bh = Math.round(fs * 0.72);
+          out.push(`Dialogue: 0,${fmt(stepStart)},${fmt(stepEnd)},Snipply,,0,0,0,,` +
+            `{\\an5\\pos(${lineX},${lineY})\\1a&HFF&\\3c${hexToAss('#000000', 72)}&\\bord${bh}\\shad0\\p1}` +
+            `m ${-bw} ${-bh} l ${bw} ${-bh} l ${bw} ${bh} l ${-bw} ${bh}{\\p0}`);
+        }
+      }
+      const entry = ov.animation && i === 0 ? entryTag(ov.animation, true, 0, lineX, lineY) : '';
+      const base = `\\an5` + (entry.includes('\\move(') ? '' : `\\pos(${lineX},${lineY})`) +
+        `\\fn${family}\\b${bold ? 1 : 0}\\i${italic ? 1 : 0}${underline ? '\\u1' : ''}\\fs${fs}\\fsp${fsp}` +
         (ex.sx ? `\\fscx${Math.round(ex.sx * 100)}` : '') +
-        (ex.r ? `\\frz${(-ex.r * 57.3).toFixed(1)}` : '') + (ex.ul ? '\\u1' : '');
+        (ex.r ? `\\frz${(-ex.r * 57.3).toFixed(1)}` : '');
       const parts = ws.map((q) => {
         const word = esc(caseFn(q.word));
         const on = q.gi <= i, active = q.gi === i;
         if (!on && !still) return `{\\alpha&HFF&}${word}{\\alpha&H00&}`;
         let fill = q.acc && ex.a ? ex.a : firstColor(col);
         if (q.acc && ex.cycle) fill = ex.cycle[0];
+        let semantic = null;
         if (tpl.name === 'Real Shamani') {
-          fill = semanticWordColor(q.word, { bad: '#ff2a2a', good: '#14ff44', clue: '#1a8cff' }) || '#ffffff';
+          semantic = semanticWordColor(q.word, { bad: '#ff2a2a', good: '#14ff44', clue: '#1a8cff' });
+          fill = semantic || '#ffffff';
         }
-        if (anim === 'karaoke' && !on) fill = ex.dim || '#888888';
+        const isAccent = q.acc || !!semantic;
+        if (isAccent && ov.highlightColor) fill = ov.highlightColor;
+        else if (!isAccent && ov.textColor) fill = ov.textColor;
+        if (specAnim === 'karaoke' && !ov.animation && !on) fill = ex.dim || '#888888';
+        if (specAnim === 'karaoke' && !ov.animation && on && ov.highlightColor) fill = ov.highlightColor;
+        if (active && ov.highlightColor) fill = ov.highlightColor; // spoken-word highlight
         let tag = `\\1c${hexToAss(fill, captionOpacity)}&`;
-        if (ex.box) tag += `\\3c${hexToAss(firstColor(ex.box), 92)}&\\bord${Math.max(2, Math.round((ex.pad || 12) * k * 0.55))}\\shad0`;
-        else if ((anim === 'box' && active) || (anim === 'mark' && on)) {
-          tag += `\\3c${hexToAss(ex.hl || '#2563ff')}&\\bord${Math.max(2, Math.round(size * k * 0.32))}\\shad0`;
+        if (ov.stroke != null || ov.shadow != null) {
+          const bord = ov.stroke != null ? Math.round(fs * (ov.stroke / 100) * 0.30)
+            : Math.max(0, Math.round(0.6 * k));
+          const shad = ov.shadow != null ? Math.round(fs * (ov.shadow / 100) * 0.25)
+            : Math.max(0, Math.round(0.8 * k));
+          tag += `\\3c${hexToAss('#000000', 85)}&\\bord${bord}\\shad${shad}`;
+          if (ex.box) tag += `\\3c${hexToAss(ov.highlightColor || firstColor(ex.box), 92)}&\\bord${Math.max(2, Math.round((ex.pad || 12) * k * 0.55))}`;
+        } else if (ex.box) {
+          tag += `\\3c${hexToAss(ov.highlightColor || firstColor(ex.box), 92)}&\\bord${Math.max(2, Math.round((ex.pad || 12) * k * 0.55))}\\shad0`;
+        } else if ((specAnim === 'box' && active) || (specAnim === 'mark' && on)) {
+          tag += `\\3c${hexToAss(ov.highlightColor || ex.hl || '#2563ff')}&\\bord${Math.max(2, Math.round(size * k * 0.32))}\\shad0`;
         } else if (ex.gl) {
-          tag += `\\3c${hexToAss(q.acc ? fill : firstColor(ex.gl))}&\\bord${Math.max(1, Math.round(2.2 * k))}\\blur${(3 * k).toFixed(1)}\\shad0`;
+          tag += `\\3c${hexToAss(q.acc && ov.highlightColor ? ov.highlightColor : q.acc ? fill : firstColor(ex.gl))}&\\bord${Math.max(1, Math.round(2.2 * k))}\\blur${(3 * k).toFixed(1)}\\shad0`;
         } else if (ex.st) {
           tag += `\\3c${hexToAss(ex.st)}&\\bord${Math.max(1, Math.round(1.5 * k))}\\shad${Math.max(0, Math.round(k))}`;
         } else {
@@ -306,15 +362,32 @@ function bangerDialogues(e, tpl, ctx) {
             `\\shad${ex.sh || ex.sh2 ? Math.max(1, Math.round(2 * k)) : Math.max(0, Math.round(0.8 * k))}`;
         }
         if (active && !still) {
-          if (anim === 'rise') tag += '\\alpha&HFF&\\fscy70\\t(0,320,0.5,\\alpha&H00&\\fscy100)';
+          if (ov.animation) {
+            if (LETTER_ANIMS.has(ov.animation)) {
+              return letterSplit(word, ov.animation, hexToAss(fill, captionOpacity), hexToAss(fill, captionOpacity));
+            }
+            tag += activeAnimExtra(ov.animation) +
+              '\\fscx100\\fscy100\\t(0,110,0.5,\\fscx114\\fscy114)\\t(110,230,0.7,\\fscx100\\fscy100)';
+          } else if (anim === 'rise') tag += '\\alpha&HFF&\\fscy70\\t(0,320,0.5,\\alpha&H00&\\fscy100)';
           else if (anim === 'slide') tag += '\\alpha&HFF&\\fscx35\\t(0,320,0.5,\\alpha&H00&\\fscx100)';
           else if (anim === 'pop') tag += '\\alpha&H60&\\fscx50\\fscy50\\t(0,180,0.5,\\alpha&H00&\\fscx112\\fscy112)\\t(180,300,0.7,\\fscx100\\fscy100)';
           else if (anim === 'blur') tag += `\\alpha&HFF&\\blur${(9 * k).toFixed(1)}\\t(0,340,0.5,\\alpha&H00&\\blur0)`;
           else tag += '\\alpha&HFF&\\t(0,300,0.5,\\alpha&H00&)'; // fade
         }
+        if (active && ov.effect && ov.effect !== 'none') {
+          const hl = hexToAss(ov.highlightColor || fill, captionOpacity);
+          if (ov.effect === 'pop') tag += '\\fscx100\\fscy100\\t(0,120,0.5,\\fscx122\\fscy122)\\t(120,240,0.7,\\fscx100\\fscy100)';
+          else if (ov.effect === 'letter_pop') tag += '\\frz-4\\fscx90\\fscy90\\t(0,130,0.5,\\frz2\\fscx118\\fscy118)\\t(130,260,0.7,\\frz0\\fscx100\\fscy100)';
+          else if (ov.effect === 'glow') tag += `\\3c${hl}&\\bord${Math.max(2, Math.round(3 * k))}\\blur${(6 * k).toFixed(1)}`;
+          else if (ov.effect === 'fade_in') tag += '\\alpha&HFF&\\t(0,320,0.55,\\alpha&H00&)';
+          else if (ov.effect === 'fade_out') tag += '\\alpha&H00&\\t(120,420,0.6,\\alpha&HB0&)';
+          else if (ov.effect === 'flicker') tag += '\\alpha&H00&\\t(0,50,0.7,\\alpha&HC0&)\\t(50,100,0.7,\\alpha&H00&)\\t(100,150,0.7,\\alpha&H80&)\\t(150,220,0.6,\\alpha&H00&)';
+          else if (ov.effect === 'glitter') tag += `\\3c${hl}&\\bord${Math.max(1, Math.round(2 * k))}\\blur${(4 * k).toFixed(1)}\\alpha&H00&\\t(0,90,0.6,\\alpha&H60&)\\t(90,180,0.6,\\alpha&H00&)\\t(180,270,0.6,\\alpha&H60&)\\t(270,360,0.6,\\alpha&H00&)`;
+        }
         return `{${tag}}${word}`;
       });
-      out.push(`Dialogue: 1,${fmt(stepStart)},${fmt(stepEnd)},Snipply,,0,0,0,,{${base}}${parts.join(' ')}`);
+      const joiner = ov.wordSpacing ? ' ' + '\\h'.repeat(Math.max(1, Math.round(ov.wordSpacing / 5))) : ' ';
+      out.push(`Dialogue: 1,${fmt(stepStart)},${fmt(stepEnd)},Snipply,,0,0,0,,${entry}{${base}}${parts.join(joiner)}`);
     }
   });
   return out;
@@ -457,7 +530,26 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
   for (const e of events) {
     if (tpl && tpl.banger && Array.isArray(e.words) && e.words.length) {
       dialogues.push(...bangerDialogues(e, tpl,
-        { capX, capY, playW, playH, captionSize, captionOpacity, fmt, esc }));
+        { capX, capY, playW, playH, captionSize, captionOpacity, fmt, esc,
+          ov: {
+            primaryFont: style.primaryFont || null,
+            secondaryFont: style.secondaryFont || null,
+            font: style.font || null,
+            textColor: style.textColor || null,
+            highlightColor: style.highlightColor || null,
+            bold: style.fontWeight === 'bold' ? true : style.fontWeight === 'normal' ? false : null,
+            italic: style.captionItalic ?? null,
+            underline: style.captionUnderline ?? null,
+            stroke: style.captionStroke ?? null,
+            shadow: style.captionShadow ?? null,
+            case: style.captionCase || '',
+            animation: style.animation || '',
+            lines: style.captionLines ? Math.max(1, Math.min(3, Math.round(style.captionLines))) : null,
+            wordSpacing: clampNum(style.captionWordSpacing, 0, 40, 0),
+            lineSpacing: clampNum(style.captionLineSpacing, 60, 160, 100),
+            effect: style.captionEffect || 'none',
+            background: style.captionBackground || null,
+          } }));
       continue;
     }
     if (!tpl || !Array.isArray(e.words) || !e.words.length) {

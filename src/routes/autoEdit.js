@@ -13,6 +13,33 @@ const { extractAudioWav, getVideoDuration } = require('../services/ffmpeg');
 const { transcribeAudio } = require('../services/whisper');
 const { renderAutoEdit } = require('../services/autoEdit');
 const { resolveAnyBangerStyle } = require('../services/captionBanger');
+const { translateWhisperData, CAPTION_LANGUAGES } = require('../services/captionTranslate');
+// Sanitize caption customize overrides (null/absent = exact style).
+function pickCustomize(v) {
+  if (!v || typeof v !== 'object') return {};
+  const font = (x) => typeof x === 'string' ? x.replace(/[^A-Za-z0-9 _-]/g, '').trim().slice(0, 60) : '';
+  const hex = (x) => typeof x === 'string' && /^#[0-9a-fA-F]{6}$/.test(x) ? x.toLowerCase() : null;
+  const num = (x, lo, hi) => x == null || x === '' || !Number.isFinite(Number(x)) ? null
+    : Math.min(hi, Math.max(lo, Number(x)));
+  const bool = (x) => x == null ? null : !!x;
+  return {
+    primaryFont: font(v.primaryFont), secondaryFont: font(v.secondaryFont),
+    textColor: hex(v.color ?? v.textColor), highlightColor: hex(v.highlightColor),
+    fontWeight: v.bold == null ? '' : v.bold ? 'bold' : 'normal',
+    captionItalic: bool(v.italic), captionUnderline: bool(v.underline),
+    captionStroke: num(v.stroke, 0, 100), captionShadow: num(v.shadow, 0, 100),
+    captionCase: ['asTyped', 'uppercase', 'lowercase'].includes(v.case) ? v.case : '',
+    animation: typeof v.animation === 'string' ? v.animation.replace(/[^A-Za-z0-9_-]/g, '').slice(0, 40) : '',
+    captionLines: num(v.lines, 0, 3) || null,
+    captionWordSpacing: num(v.wordSpacing, 0, 40) || 0,
+    captionLineSpacing: num(v.lineSpacing, 60, 160) || 100,
+    captionSize: num(v.size, 10, 40) || 20,
+    captionEffect: ['none','pop','letter_pop','glow','fade_in','fade_out','flicker','glitter'].includes(v.effect) ? v.effect : 'none',
+    captionBackground: ['box', 'word'].includes(v.background) ? v.background : null,
+    captionOpacity: num(v.opacity, 0, 100) ?? 100,
+    captionLanguage: CAPTION_LANGUAGES.includes(v.language) ? v.language : 'English',
+  };
+}
 // 'lime-pop' (default template) or any of the 48 caption-studio styles.
 const pickStyle = (v) => { const t = v && resolveAnyBangerStyle(String(v)); return t ? t.name : 'lime-pop'; };
 
@@ -36,7 +63,7 @@ async function download(url, dest) {
   fs.writeFileSync(dest, Buffer.from(await resp.arrayBuffer()));
 }
 
-async function processAutoEdit(video, userId, exportSize, captionStyle = 'lime-pop') {
+async function processAutoEdit(video, userId, exportSize, captionStyle = 'lime-pop', customize = {}) {
   const setStatus = (status, extra = {}) => supabase.from('videos').update({ status, ...extra }).eq('id', video.id);
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'snipply-autoedit-'));
   try {
@@ -50,8 +77,16 @@ async function processAutoEdit(video, userId, exportSize, captionStyle = 'lime-p
     const wav = path.join(tmpDir, 'audio.wav');
     await extractAudioWav(inputPath, wav);
     const transcription = await transcribeAudio(wav);
-    const words = (transcription.words || []).filter((w) => w.word && w.word.trim());
+    let words = (transcription.words || []).filter((w) => w.word && w.word.trim());
     if (!words.length) throw new Error('No speech found. Auto Edit needs a talking video with clear voice.');
+    // Caption language (incl. Hinglish Roman Hindi/Urdu): translated words
+    // drive BOTH the live preview and the burned render.
+    if (customize.captionLanguage && customize.captionLanguage !== 'English') {
+      try {
+        const t = await translateWhisperData({ words }, customize.captionLanguage);
+        if (t.words && t.words.length) words = t.words;
+      } catch (err) { console.log(`[auto-edit] translation failed, using original: ${err.message.slice(0, 100)}`); }
+    }
     // Save transcript words so the live preview can sync real captions
     // to the user's video while the final render is still running.
     const previewWords = words.slice(0, 2000).map((w) => ({
@@ -64,7 +99,7 @@ async function processAutoEdit(video, userId, exportSize, captionStyle = 'lime-p
         exportSize, autoEditWords: previewWords, autoEditDuration: duration },
     });
     const outPath = path.join(tmpDir, 'auto-edit.mp4');
-    await renderAutoEdit({ inputPath, outputPath: outPath, words, duration, exportSize, tmpDir, captionStyle });
+    await renderAutoEdit({ inputPath, outputPath: outPath, words, duration, exportSize, tmpDir, captionStyle, customize });
     await setStatus('finishing');
     const fileKey = `clips/${userId}/${video.id}/auto-edit-${Date.now()}.mp4`;
     await uploadFile(fileKey, fs.createReadStream(outPath), 'video/mp4');
@@ -88,6 +123,7 @@ router.post('/:videoId/process', auth, usageLimit(3), async (req, res) => {
   try {
     const exportSize = req.body && req.body.exportSize === '1080p' ? '1080p' : '720p';
     const captionStyle = pickStyle(req.body && req.body.style);
+    const customize = pickCustomize(req.body && req.body.customize);
     const { data: video } = await supabase.from('videos').select('*')
       .eq('id', req.params.videoId).eq('user_id', req.user.id).single();
     if (!video || !video.file_key) return res.status(404).json({ error: 'Uploaded video not found' });
@@ -95,7 +131,7 @@ router.post('/:videoId/process', auth, usageLimit(3), async (req, res) => {
     if (active.includes(video.status)) return res.status(409).json({ error: 'This video is already being edited' });
     await supabase.from('videos').update({ status: 'queued',
       settings: { ...(video.settings || {}), workflow: 'auto-edit', autoEditStyle: captionStyle, exportSize } }).eq('id', video.id);
-    enqueue(() => processAutoEdit(video, req.user.id, exportSize, captionStyle));
+    enqueue(() => processAutoEdit(video, req.user.id, exportSize, captionStyle, customize));
     res.json({ message: 'Auto Edit started', videoId: video.id, queued: queue.length });
   } catch (err) { res.status(500).json({ error: err.message }); }
 });

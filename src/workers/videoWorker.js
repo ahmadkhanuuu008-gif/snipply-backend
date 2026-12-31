@@ -270,12 +270,25 @@ async function processVideoJob(data) {
       fontWeight: settings.fontWeight,
       captionCase: settings.captionCase,
       animation: settings.animation,
+      primaryFont: settings.primaryFont,
+      secondaryFont: settings.secondaryFont,
+      captionWordSpacing: settings.captionWordSpacing,
+      captionLineSpacing: settings.captionLineSpacing,
+      captionEffect: settings.captionEffect,
+      captionBackground: settings.captionBackground,
     };
     // Caption translation (once per job, not per clip) + auto hook base.
     let captionData = transcription;
-    if (captionsEnabled && transcription && settings.captionLanguage
-        && settings.captionLanguage !== 'English') {
-      try { captionData = await translateWhisperData(transcription, settings.captionLanguage); }
+    // Caption language by name (picker) or written-language code (clipping
+    // flow), incl. Hinglish = Hindi/Urdu speech in Roman letters.
+    const writtenNames = { hinglish: 'Hinglish', hi: 'Hindi', ur: 'Urdu', es: 'Spanish', fr: 'French',
+      de: 'German', pt: 'Portuguese', it: 'Italian', nl: 'Dutch', ru: 'Russian', ar: 'Arabic',
+      ja: 'Japanese', ko: 'Korean', zh: 'Chinese', en: 'English' };
+    const captionLang = (settings.captionLanguage && settings.captionLanguage !== 'English')
+      ? settings.captionLanguage
+      : (settings.writtenLanguage ? writtenNames[settings.writtenLanguage] : null);
+    if (captionsEnabled && transcription && captionLang && captionLang !== 'English') {
+      try { captionData = await translateWhisperData(transcription, captionLang); }
       catch (err) { console.log(`[worker] caption translation failed, using original: ${err.message.slice(0, 100)}`); }
     }
 

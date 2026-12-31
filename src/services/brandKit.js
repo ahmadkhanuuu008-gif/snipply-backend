@@ -11,7 +11,10 @@ const KIT_KEYS = [
   'aspectRatio', 'exportSize', 'followFace',
   'captionsEnabled', 'captionStyle', 'captionSize', 'captionOpacity', 'captionShadow',
   'captionX', 'captionY', 'captionBackground', 'captionEffect',
-  'textColor', 'highlightColor', 'font',
+  'textColor', 'highlightColor', 'font', 'primaryFont', 'secondaryFont',
+  'captionWordSpacing', 'captionLineSpacing', 'captionLines', 'captionStroke',
+  'captionItalic', 'captionUnderline', 'fontWeight', 'captionCase', 'animation',
+  'captionLanguage', 'captionPosition',
   'look', 'lookStrength', 'sharpen', 'vintage', 'filmGrain', 'glow', 'vignette',
   'signature',
 ];
