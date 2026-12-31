@@ -14,6 +14,26 @@ const crypto = require('crypto');
 const auth = require('../middleware/auth');
 const supabase = require('../config/supabase');
 
+
+// Clean-room template styles learned from reference thumbnail patterns
+// (composition only — never copy faces, brands, characters or text).
+const THUMB_STYLES = {
+  viral: 'Viral creator style: one huge focal subject on the right with an exaggerated shocked or excited expression, bold object center-left, clean saturated background, strong rim light and glow, empty left-middle space for the title.',
+  vs: 'Versus split style: two opposing subjects in profile facing each other from left and right edges, dramatic diagonal split down the middle, dark background, huge empty center space for a short title, intense rivalry mood.',
+  cinematic: 'Cinematic game style: moody dark scene, one character large on one side lit by a single dramatic light, deep shadows, fog or glow accent in one neon color, empty opposite side for the title, film-poster composition.',
+  blocky: 'Blocky voxel game style: chunky pixel/block characters in a row facing camera, center character biggest, dark game world background with warm fire glow, empty top and bottom bands for title text.',
+  product: 'Product arrow style: product stack or hero product large in the center with a big curved white arrow pointing at it, excited creator space on the right, vivid purple-blue gradient background, empty top-left for the title.',
+  stickman: 'Minimal stickman style: one simple hand-drawn black stick figure with a clear worried or happy expression on a plain warm paper background, one small red accent object, lots of empty space top and bottom for title text, no other clutter.',
+  beforeafter: 'Before-after split style: frame split in two halves, left side dull and wrong version of the subject, right side bright and fixed version, simple flat background colors, dashed guide arrows, empty top band for the title.',
+  anime: 'Anime split style: two anime-style original characters, dark shadow version on the left with glowing eyes and bright hero version on the right, split red and teal lighting, empty bottom-center space for the title.',
+  minimal: 'Minimal scenic style: wide beautiful landscape, one tiny human figure in the center distance, calm sky with huge empty space for a short elegant title, soft natural light, very clean and uncluttered.',
+  zerohero: 'Zero-to-hero split style: left half bright white with a small humble object, right half dark black with the upgraded premium version, strong contrast between halves, empty top band for the title.',
+  news: 'News crash style: serious person portrait large on the right, red downward zigzag arrow and dark red chart background on the left, dramatic newspaper mood, empty left space for the title, no readable words in the image.',
+  space: 'Space glow style: one huge glowing planet or cosmic object filling the right side, deep black space background, blue neon glow, empty lower-left space for a huge title.',
+  luxury: 'Luxury split style: person split down the middle with two different expressions, one side fiery with money and sparks, other side bright yellow with luxury bags and watch floating, maximalist rich composition, center face huge.',
+  hero: 'Product hero style: one premium product floating large in the lower center with glowing light trails and reflections, dark futuristic studio background, empty top-left and top-right corners for title text.',
+};
+
 const MODEL = '@cf/black-forest-labs/flux-1-schnell';
 const hint = (k) => (k ? `…${k.slice(-4)}` : undefined);
 
@@ -89,6 +109,7 @@ router.post('/generate', auth, async (req, res) => {
     const title = String(req.body?.title || '').trim().slice(0, 80);
     const vertical = req.body?.ratio === '9:16';
     const faceIncluded = req.body?.faceIncluded === true;
+    const style = THUMB_STYLES[req.body?.style] ? req.body.style : 'viral';
     if (!prompt) return res.status(400).json({ error: 'Describe your thumbnail first.' });
     const creds = await getCreds(req.user.id);
     if (!creds) return res.status(400).json({ error: 'Connect Cloudflare first: paste your Account ID and Workers AI token above.', code: 'cloudflare_not_connected' });
@@ -103,7 +124,7 @@ router.post('/generate', auth, async (req, res) => {
     const faceSpace = faceIncluded
       ? (vertical ? ' Leave the lower-right corner area clear and simple: the creator face photo will be placed there later, so do not put another close-up face there.' : ' Leave the right side clear and simple: the creator face photo will be placed there later, so do not put another close-up face there.')
       : '';
-    const fullPrompt = `${prompt}. Follow this description exactly: same subject, same action and pose, same colors, same setting and background, nothing extra added and nothing important removed. Clean professional ${shape}, one bold simple subject, high contrast, vibrant but accurate colors, sharp focus, clear readable shapes at small size. ${titleSpace}${faceSpace} Absolutely no text, no words, no letters, no numbers, no captions, no watermark, no logo, no border.`;
+    const fullPrompt = `${prompt}. Follow this description exactly: same subject, same action and pose, same colors, same setting and background, nothing extra added and nothing important removed. Clean professional ${shape}, one bold simple subject, high contrast, vibrant but accurate colors, sharp focus, clear readable shapes at small size. ${THUMB_STYLES[style]} ${titleSpace}${faceSpace} Title will be added later as huge readable 2-4 words, so keep that title space truly empty. Absolutely no text, no words, no letters, no numbers, no captions, no watermark, no logo, no border.`;
     const call = (body) => fetch(`https://api.cloudflare.com/client/v4/accounts/${creds.accountId}/ai/run/${MODEL}`, {
       method: 'POST',
       headers: { Authorization: `Bearer ${creds.apiToken}`, 'Content-Type': 'application/json' },
@@ -125,7 +146,7 @@ router.post('/generate', auth, async (req, res) => {
           : 'Cloudflare could not generate that image. Check your token has Workers AI permission, then try again.',
       });
     }
-    res.json({ image: `data:image/jpeg;base64,${body.result.image}`, model: MODEL, source: creds.source, ratio: vertical ? '9:16' : '16:9' });
+    res.json({ image: `data:image/jpeg;base64,${body.result.image}`, model: MODEL, source: creds.source, ratio: vertical ? '9:16' : '16:9', style });
   } catch { res.status(500).json({ error: 'Thumbnail generation failed. Try again.' }); }
 });
 
