@@ -39,6 +39,7 @@ app.use('/api/reframe', require('./routes/reframe'));
 app.use('/api/admin-analytics', require('./routes/adminAnalytics'));
 app.use('/api', require('./routes/apiKeys'));
 app.use('/api/referral', require('./routes/referral'));
+app.use('/mcp/v1', require('./routes/mcp'));
 app.use('/mcp', require('./routes/mcp'));
 // MCP OAuth discovery + sign-in connect (Claude/ChatGPT custom connectors)
 app.use(require('./routes/oauth'));

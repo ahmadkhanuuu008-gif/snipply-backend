@@ -37,7 +37,7 @@ function validRedirect(uri) {
 
 // --- discovery (mounted at /.well-known/* and /oauth/*) ---
 const resourceMetadata = (req, res) => res.json({
-  resource: `${BASE}/mcp`,
+  resource: req.path.endsWith('/mcp/v1') ? `${BASE}/mcp/v1` : `${BASE}/mcp`,
   authorization_servers: [BASE],
   scopes_supported: SCOPES,
   bearer_methods_supported: ['header'],
@@ -58,6 +58,7 @@ const asMetadata = (req, res) => res.json({
 });
 router.get('/.well-known/oauth-protected-resource', resourceMetadata);
 router.get('/.well-known/oauth-protected-resource/mcp', resourceMetadata);
+router.get('/.well-known/oauth-protected-resource/mcp/v1', resourceMetadata);
 router.get('/.well-known/oauth-authorization-server', asMetadata);
 router.get('/.well-known/openid-configuration', asMetadata);
 
