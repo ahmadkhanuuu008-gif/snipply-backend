@@ -4,6 +4,7 @@ const path = require('path');
 const fs = require('fs');
 const { promisify } = require('util');
 const execAsync = promisify(exec);
+const { trackFaces, buildReframeChain } = require('./reframe');
 
 const OPTS = { timeout: 10 * 60 * 1000 };
 
@@ -69,10 +70,33 @@ function encodeArgs(exportSize, { intermediate = false } = {}) {
     `-c:a aac -b:a ${audioKbps}k -ar 48000 -movflags +faststart -threads 1`;
 }
 
+async function getVideoInfo(videoPath) {
+  const { stdout } = await execAsync(
+    `ffprobe -v error -select_streams v:0 -show_entries stream=width,height,avg_frame_rate -of csv=p=0 "${videoPath}"`, OPTS);
+  const [iw, ih, rate] = stdout.trim().split(',');
+  const [num, den] = String(rate || '30/1').split('/').map(Number);
+  return { iw: Number(iw), ih: Number(ih), fps: den ? num / den : 30 };
+}
+
 async function makeClip(videoPath, start, end, outputPath, ratio = '9:16', exportSize = 'auto', options = {}) {
   const duration = Math.max(0.5, end - start);
   const { w, h } = getAspectDimensions(ratio, exportSize);
-  const vf = reframeFilter(w, h);
+  // MediaPipe face-tracking reframe: crop window follows the face (centered),
+  // then scale to export size. Any failure falls back to center crop-to-fill.
+  let vf = reframeFilter(w, h);
+  if (options.followFace !== false) {
+    try {
+      const { iw, ih, fps } = await getVideoInfo(videoPath);
+      if (iw > 0 && ih > 0 && Math.abs(iw / ih - w / h) > 0.02) {
+        const track = await trackFaces(videoPath, start, end, path.dirname(outputPath));
+        const chain = await buildReframeChain({ ratio, exportSize, followFace: true, track, iw, ih, fps, start });
+        vf = `${chain},scale=${w}:${h}:flags=lanczos,setsar=1`;
+        console.log(`[reframe] ${track ? `MediaPipe face track (${track.length} samples)` : 'center crop'} ${iw}x${ih} -> ${w}x${h} (${ratio})`);
+      }
+    } catch (err) {
+      console.log(`[reframe] face tracking unavailable (${err.message.slice(0, 100)}) — center crop fallback`);
+    }
+  }
   const cmdWithCodecs =
     `ffmpeg -ss ${start} -i "${videoPath}" -t ${duration} ` +
     `-vf "${vf}" ${encodeArgs(exportSize, options)} "${outputPath}" -y`;
@@ -118,4 +142,4 @@ async function getVideoDuration(videoPath) {
   return parseFloat(stdout.trim());
 }
 
-module.exports = { extractAudioWav, makeClip, getVideoDuration, getAspectDimensions, convertToAspectRatio, normalizeExportSize, reframeFilter, encodeArgs };
+module.exports = { extractAudioWav, makeClip, getVideoInfo, getVideoDuration, getAspectDimensions, convertToAspectRatio, normalizeExportSize, reframeFilter, encodeArgs };

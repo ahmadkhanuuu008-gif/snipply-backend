@@ -138,4 +138,15 @@ async function buildReframeChain(opts) {
   return `crop=${cw}:${ch}:x='${xExpr}':y='${yExpr}'`;
 }
 
-module.exports = { trackFaces, smoothTrack, cropExpressions, targetCropSize, buildReframeChain, ASPECT_AR };
+let mpCheck = 'checking';
+(async () => {
+  try {
+    const { stdout } = await run(pythonBin(), [SCRIPT, '--check'], { timeout: 60000 });
+    const data = JSON.parse(stdout.trim().split('\n').filter(Boolean).pop());
+    mpCheck = data.ok ? 'mediapipe face tracking ready' : `unavailable: ${data.reason || 'unknown'} (center crop fallback)`;
+  } catch (err) { mpCheck = `unavailable: ${err.message.slice(0, 100)} (center crop fallback)`; }
+  console.log(`[reframe] ${mpCheck}`);
+})();
+const mediaPipeStatus = () => mpCheck;
+
+module.exports = { trackFaces, mediaPipeStatus, smoothTrack, cropExpressions, targetCropSize, buildReframeChain, ASPECT_AR };

@@ -105,6 +105,11 @@ def load_detector():
 
 
 def main():
+    if len(sys.argv) >= 2 and sys.argv[1] == "--check":
+        loaded, err = load_detector()
+        if loaded is None:
+            emit({"ok": False, "reason": err})
+        emit({"ok": True, "mediapipe": True})
     if len(sys.argv) < 4:
         emit({"ok": False, "reason": "usage: faceTrack.py VIDEO START END"}, code=2)
     video, start, end = sys.argv[1], float(sys.argv[2]), float(sys.argv[3])
