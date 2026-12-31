@@ -1,6 +1,11 @@
 const express = require('express');
 const app = express();
 require('dotenv').config();
+// Trim stray whitespace/newlines from env values (pasted keys often carry them;
+// a leading space in TURNSTILE_SITE_KEY broke the frontend widget).
+for (const k of Object.keys(process.env)) {
+  if (typeof process.env[k] === 'string') process.env[k] = process.env[k].trim();
+}
 
 // Trust only loopback/hop proxies for req.ip (Cloudflare tunnel XFF is
 // trusted; direct-exposed XFF spoofing is not)

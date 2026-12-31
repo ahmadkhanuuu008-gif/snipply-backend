@@ -6,7 +6,7 @@
 let warned = false;
 
 async function verifyTurnstile(token, ip) {
-  const body = new URLSearchParams({ secret: process.env.TURNSTILE_SECRET_KEY, response: token });
+  const body = new URLSearchParams({ secret: (process.env.TURNSTILE_SECRET_KEY || '').trim(), response: token });
   if (ip) body.append('remoteip', ip);
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), 5000);
@@ -24,7 +24,7 @@ async function verifyTurnstile(token, ip) {
 }
 
 module.exports = async function turnstile(req, res, next) {
-  const secret = process.env.TURNSTILE_SECRET_KEY;
+  const secret = (process.env.TURNSTILE_SECRET_KEY || '').trim();
   if (!secret) {
     if (!warned) {
       console.error('[turnstile] TURNSTILE_SECRET_KEY not set — bot protection DISABLED. Create a free Turnstile widget (Cloudflare dashboard > Turnstile) for snipplytools.vercel.app and set TURNSTILE_SITE_KEY + TURNSTILE_SECRET_KEY; enforcement turns on automatically.');
