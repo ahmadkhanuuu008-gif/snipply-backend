@@ -19,6 +19,7 @@ app.use('/api/thumbnails', express.json({ limit: '3mb' })); // face photo data U
 // Browser Whisper transcripts (word timestamps) ride in process requests.
 app.use('/api/videos', express.json({ limit: '5mb' }));
 app.use('/api/auto-edit', express.json({ limit: '5mb' }));
+app.use('/api/browser-jobs', express.json({ limit: '5mb' }));
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
 app.use(rateLimitMiddleware);
@@ -35,6 +36,7 @@ app.use('/api/auto-edit', require('./routes/autoEdit'));
 app.use('/api/social', require('./routes/social'));
 app.use('/api/thumbnails', require('./routes/thumbnails'));
 app.use('/api/reframe', require('./routes/reframe'));
+app.use('/api/browser-jobs', require('./routes/browserJobs').createRouter());
 
 // Start the video processing worker (BullMQ consumer) in this process
 try {
