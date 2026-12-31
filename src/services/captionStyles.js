@@ -106,9 +106,9 @@ const CAPTION_ANIMATIONS = [
 // pill, backdrop, chip, bar, dim, wipe, reveal, glow, underline, strike,
 // tilt, effect(special renderer: typewriter|decode|glitch|shuffle|gradient|
 // dot|stack|focus|negative|retro3d|elastic|handheld|comic|keyword)
-// Ahmad 2026-12-31: ALL old caption styles removed. The only styles are
-// the 48 Claude banger styles in captionBanger.js. Old saved style names
-// fall back to the first banger style (Blueberry) instead of breaking.
+// Ahmad 2026-12-31: only 8 Claude banger styles remain (see
+// captionBanger.js). Old saved style names fall back to the first kept
+// style (Risk Taker) instead of breaking.
 const CAPTION_STYLES = {};
 
 const norm = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9]/g, '');

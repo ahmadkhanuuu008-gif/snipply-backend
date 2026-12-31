@@ -15,10 +15,10 @@ const LOOKS = [
   'clean_pop', 'black_white', 'vintage_film', 'soft_matte', 'vivid',
 ];
 
-// The 48 Claude banger caption styles (must match services/captionBanger.js).
+// The 8 kept Claude banger caption styles (must match captionBanger.js).
 // Old saved style names fall back to the first style, never error.
 const CAPTION_STYLES = [
-  'Blueberry', 'Real Estate', 'Blue Card', 'Fire', 'Flashy', 'Gap Cut', 'Bouncy Trendy', 'Attention', 'Trading Bro', 'Portugal', 'Crazy', 'Devin Jatho 2.0', 'New Delhi', 'Risk Taker', 'Devin Jatho', 'IShowSpeed', 'Tech Bro', 'Shadow Text', 'Aura Glow', 'Foodie 2.0', 'Word by Word', 'Ramish', 'Real Shamani', 'Business', 'Tokyo', 'Ink Card', 'Elite', 'Focus', 'Afterglow', 'Transparent', 'Trendy 2', 'Viral', 'Spotlight', 'Green Pop', 'Duo', 'Glass', 'Simple', 'Podcast', 'After Edit', 'Foodie', 'Marker', 'Creative', 'Frame Pop', 'Gamer', 'Ripple', 'Gaming', 'Skyline', 'Pure Art',
+  'Risk Taker', 'IShowSpeed', 'Real Shamani', 'Green Pop', 'Simple', 'Duo', 'Tokyo', 'Word by Word',
 ];
 
 // Languages exposed in the UI. `spoken` feeds Whisper (ISO-639-1),
