@@ -9,23 +9,31 @@ function usageLimit(costOrReq, res, next) {
   const fixedCost = typeof costOrReq === 'number' ? costOrReq : null;
   const handler = async (req, res2, next2) => {
     try {
-      if (req.body && req.body.draft) return next2();
+      // No draft bypass: draft creation is gated like a run (fail closed).
       const cost = fixedCost ?? costForWorkflow(req.body?.settings?.workflow);
       const { data: user, error } = await supabase
         .from('users')
         .select('credits_used, credits_limit, clips_this_month, last_reset')
         .eq('id', req.user.id)
         .single();
-      if (error || !user) return next2();
+      if (error || !user) {
+        console.error('[credits] balance lookup failed — failing closed:', error?.message || 'user row missing');
+        return res2.status(503).json({ error: 'Credits check unavailable — try again shortly', code: 'credits_check_failed' });
+      }
 
       if (needsReset(user.last_reset)) {
-        await supabase.from('users').update({
+        const { error: resetError } = await supabase.from('users').update({
           credits_used: 0,
           credits_limit: user.credits_limit > 0 ? user.credits_limit : MONTHLY_CREDITS,
           clips_this_month: 0,
           last_reset: new Date().toISOString(),
         }).eq('id', req.user.id);
-        return next2();
+        if (resetError) {
+          console.error('[credits] monthly reset failed — failing closed:', resetError.message);
+          return res2.status(503).json({ error: 'Credits check unavailable — try again shortly', code: 'credits_check_failed' });
+        }
+        user.credits_used = 0;
+        if (!(user.credits_limit > 0)) user.credits_limit = MONTHLY_CREDITS;
       }
 
       const { balance, used, limit } = balanceOf(user);
@@ -46,8 +54,9 @@ function usageLimit(costOrReq, res, next) {
       }
       req.creditCost = cost;
       next2();
-    } catch {
-      next2();
+    } catch (err) {
+      console.error('[credits] gate error — failing closed:', err.message);
+      return res2.status(503).json({ error: 'Credits check unavailable — try again shortly', code: 'credits_check_failed' });
     }
   };
   if (fixedCost !== null) return handler;

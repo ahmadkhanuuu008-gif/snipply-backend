@@ -1,6 +1,8 @@
 const router = require('express').Router();
 const auth = require('../middleware/auth');
 const usageLimit = require('../middleware/usageLimit');
+const turnstile = require('../middleware/turnstile');
+const crypto = require('crypto');
 const supabase = require('../config/supabase');
 const { getPresignedUploadUrl, getSignedUrl, getVideoSourceUrl, uploadFile, uploadVideoFile } = require('../services/storage');
 const { getYouTubeVideoId } = require('../services/youtube');
@@ -45,7 +47,7 @@ router.get('/usage', auth, async (req, res) => {
 });
 
 // GET presigned URL for direct upload
-router.post('/upload-url', auth, async (req, res) => {
+router.post('/upload-url', auth, turnstile, async (req, res) => {
   try {
     const { filename, contentType, fileSize } = req.body;
 
@@ -171,7 +173,7 @@ router.post('/:videoId/upload', auth, upload.single('file'), async (req, res) =>
 // Process a YouTube URL (signed-in user + credits gate)
 // Pass { draft: true } to only create the video record (status 'draft') so the
 // user can configure Clip Settings before any processing starts.
-router.post('/youtube', auth, usageLimit, async (req, res) => {
+router.post('/youtube', auth, turnstile, usageLimit, async (req, res) => {
   try {
     const { url, draft } = req.body;
 
@@ -237,7 +239,7 @@ router.post('/youtube', auth, usageLimit, async (req, res) => {
 });
 
 // Start processing after upload complete (accepts Clip Settings in body)
-router.post('/:videoId/process', auth, usageLimit, async (req, res) => {
+router.post('/:videoId/process', auth, turnstile, usageLimit, async (req, res) => {
   try {
     const { videoId } = req.params;
     const { settings } = req.body || {};
@@ -360,7 +362,14 @@ router.get('/:videoId/clips', auth, async (req, res) => {
 // Admin: manually trigger monthly reset
 router.post('/admin/reset-monthly', async (req, res) => {
   const adminKey = req.headers['x-admin-key'];
-  if (adminKey !== process.env.ADMIN_SECRET_KEY) {
+  const secret = process.env.ADMIN_SECRET_KEY;
+  // Fail closed: unset secret disables this endpoint entirely (never matches
+  // a missing header), and comparison is constant-time.
+  const ok = !!secret && typeof adminKey === 'string' &&
+    adminKey.length === secret.length &&
+    crypto.timingSafeEqual(Buffer.from(adminKey), Buffer.from(secret));
+  if (!ok) {
+    if (!secret) console.error('[admin] ADMIN_SECRET_KEY not set — reset-monthly disabled (failing closed)');
     return res.status(403).json({ error: 'Forbidden' });
   }
 

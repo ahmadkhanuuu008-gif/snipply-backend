@@ -46,6 +46,7 @@ function friendlyError(err) {
 // ── Core pipeline (shared by BullMQ worker and inline fallback) ───────────────
 async function processVideoJob(data) {
   const { videoId, userId, fileKey } = data;
+  if (!process.env.GROQ_API_KEY) throw new Error('GROQ_API_KEY is not set on the server — video processing is unavailable (transcription needs Groq). Set it in Railway variables.');
   const tmpDir = path.join(require('os').tmpdir(), `snipply-${uuidv4()}`);
 
   try {

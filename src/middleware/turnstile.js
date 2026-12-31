@@ -27,7 +27,7 @@ module.exports = async function turnstile(req, res, next) {
   const secret = process.env.TURNSTILE_SECRET_KEY;
   if (!secret) {
     if (!warned) {
-      console.warn('[turnstile] TURNSTILE_SECRET_KEY not set — Turnstile verification is DISABLED (set it in production)');
+      console.error('[turnstile] TURNSTILE_SECRET_KEY not set — bot protection DISABLED. Create a free Turnstile widget (Cloudflare dashboard > Turnstile) for snipplytools.vercel.app and set TURNSTILE_SITE_KEY + TURNSTILE_SECRET_KEY; enforcement turns on automatically.');
       warned = true;
     }
     return next();

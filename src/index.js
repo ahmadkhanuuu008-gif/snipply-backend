@@ -34,13 +34,31 @@ try {
   console.error('Failed to start video worker:', err.message);
 }
 
-// Health check (root + /health for Railway/Render default healthchecks)
-app.get('/', (req, res) => {
-  res.json({ status: 'ok', service: 'snipply-backend' });
-});
+// Health: fail loud, never fake-ok. Processing needs GROQ_API_KEY (Whisper
+// transcription); without it the API looks alive but every job dies.
+function healthPayload() {
+  const groq = !!process.env.GROQ_API_KEY;
+  const turnstile = !!(process.env.TURNSTILE_SECRET_KEY && process.env.TURNSTILE_SITE_KEY);
+  return {
+    status: groq ? 'ok' : 'degraded',
+    service: 'snipply-backend',
+    processing_ready: groq,
+    checks: {
+      groq_api_key: groq ? 'set' : 'MISSING — video processing will fail',
+      turnstile: turnstile ? 'enforced' : 'not configured — bot protection off',
+      admin_secret: process.env.ADMIN_SECRET_KEY ? 'set' : 'MISSING — admin reset disabled',
+    },
+  };
+}
+if (!process.env.GROQ_API_KEY) console.error('[startup] GROQ_API_KEY MISSING — worker cannot transcribe; /health reports degraded and /health/ready returns 503');
+if (!(process.env.TURNSTILE_SECRET_KEY && process.env.TURNSTILE_SITE_KEY)) console.error('[startup] Turnstile keys missing — bot protection OFF until TURNSTILE_SITE_KEY + TURNSTILE_SECRET_KEY are set');
 
-app.get('/health', (req, res) => {
-  res.json({ status: 'ok', service: 'snipply-backend' });
+app.get('/', (req, res) => { res.json(healthPayload()); });
+app.get('/health', (req, res) => { res.json(healthPayload()); });
+// Readiness: 503 when processing cannot work, for platform healthchecks.
+app.get('/health/ready', (req, res) => {
+  const h = healthPayload();
+  res.status(h.processing_ready ? 200 : 503).json(h);
 });
 
 // Real caption styles the backend can burn (frontend picker should use these)

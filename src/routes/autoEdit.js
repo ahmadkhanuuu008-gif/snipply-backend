@@ -4,6 +4,7 @@
 const router = require('express').Router();
 const auth = require('../middleware/auth');
 const usageLimit = require('../middleware/usageLimit');
+const turnstile = require('../middleware/turnstile');
 const supabase = require('../config/supabase');
 const fs = require('fs');
 const os = require('os');
@@ -119,7 +120,7 @@ async function processAutoEdit(video, userId, exportSize, captionStyle = 'lime-p
   }
 }
 
-router.post('/:videoId/process', auth, usageLimit(3), async (req, res) => {
+router.post('/:videoId/process', auth, turnstile, usageLimit(3), async (req, res) => {
   try {
     const exportSize = req.body && req.body.exportSize === '1080p' ? '1080p' : '720p';
     const captionStyle = pickStyle(req.body && req.body.style);
