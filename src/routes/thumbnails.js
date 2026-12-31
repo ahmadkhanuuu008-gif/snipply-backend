@@ -35,6 +35,10 @@ const THUMB_STYLES = {
 };
 
 const MODEL = '@cf/black-forest-labs/flux-1-schnell';
+// Face mode: FLUX.2 [klein] 4B multi-reference editing — uploaded face is
+// input_image_0, prompt keeps the same person, changes clothes/background.
+// ~110 Neurons per 1MP edit => roughly 90 face thumbnails/day on free plan.
+const FACE_MODEL = '@cf/black-forest-labs/flux-2-klein-4b';
 const hint = (k) => (k ? `…${k.slice(-4)}` : undefined);
 
 function encKey() {
@@ -108,7 +112,6 @@ router.post('/generate', auth, async (req, res) => {
     const prompt = String(req.body?.prompt || '').trim().slice(0, 1200);
     const title = String(req.body?.title || '').trim().slice(0, 80);
     const vertical = req.body?.ratio === '9:16';
-    const faceIncluded = req.body?.faceIncluded === true;
     const style = THUMB_STYLES[req.body?.style] ? req.body.style : 'viral';
     if (!prompt) return res.status(400).json({ error: 'Describe your thumbnail first.' });
     const creds = await getCreds(req.user.id);
@@ -121,32 +124,68 @@ router.post('/generate', auth, async (req, res) => {
     const titleSpace = vertical
       ? 'Keep the top area simple, darker and uncluttered as empty space for a big title added later; main subject large in the lower two thirds, pointing or looking up toward the title.'
       : 'Person or main subject large on the right side, pointing or looking toward the object in the center-left; keep the left-middle simple, darker and uncluttered as empty space for a big title added later.';
-    const faceSpace = faceIncluded
+    // Uploaded face photo (data URL, frontend downscales to <=511px —
+    // FLUX.2 reference inputs must be smaller than 512x512).
+    let faceBuf = null; let faceType = 'image/jpeg';
+    const faceRaw = typeof req.body?.faceImage === 'string' ? req.body.faceImage : '';
+    if (faceRaw) {
+      const m = faceRaw.match(/^data:(image\/(?:jpeg|png|webp));base64,([A-Za-z0-9+/=]+)$/);
+      if (!m || m[2].length > 2_800_000) return res.status(400).json({ error: 'That face photo could not be read. Upload a JPG or PNG photo of your face.' });
+      faceType = m[1]; faceBuf = Buffer.from(m[2], 'base64');
+      const magicOk = (faceType === 'image/jpeg' && faceBuf[0] === 0xff && faceBuf[1] === 0xd8)
+        || (faceType === 'image/png' && faceBuf[0] === 0x89 && faceBuf[1] === 0x50)
+        || (faceType === 'image/webp' && faceBuf.toString('ascii', 0, 4) === 'RIFF');
+      if (!magicOk || faceBuf.length < 1000) return res.status(400).json({ error: 'That face photo could not be read. Upload a JPG or PNG photo of your face.' });
+    }
+    const width = vertical ? 576 : 1024; const height = vertical ? 1024 : 576;
+    const quotaError = () => res.status(429).json({ error: 'Your free Cloudflare limit for today is finished (10,000 Neurons/day, about 130 thumbnails, fewer with a face photo). It resets at 00:00 UTC.' });
+
+    if (faceBuf) {
+      // Real identity-preserving edit: same person from image 0, new
+      // clothes + background from the description. Simple realistic —
+      // not futuristic, not AI sloppy.
+      const facePrompt = `Use the exact same person from image 0: keep their face, identity, skin tone, hair and age exactly the same, photorealistic. Put this same person into a new scene: ${prompt}. Change their clothes to simple everyday clothes that fit this scene, and completely change the background to match the scene. The person is large on the ${vertical ? 'lower half, looking at the camera with a clear natural expression' : 'right side, looking at the camera with a clear natural expression, pointing or gesturing toward the scene on the left'}. ${THUMB_STYLES[style]} ${titleSpace} Simple realistic photo look, natural light, clean uncluttered background, sharp focus, high contrast, readable at small size. Not futuristic, no sci-fi, no neon, no glow effects, no cartoon, no AI slop look. Title will be added later as huge colorful readable words, so keep that title space truly empty. Absolutely no text, no words, no letters, no numbers, no captions, no watermark, no logo, no border. Only one person, no extra people, no deformed hands or face.`;
+      const form = new FormData();
+      form.append('prompt', facePrompt);
+      form.append('input_image_0', new Blob([faceBuf], { type: faceType }), 'face.jpg');
+      form.append('width', String(width));
+      form.append('height', String(height));
+      const cf = await fetch(`https://api.cloudflare.com/client/v4/accounts/${creds.accountId}/ai/run/${FACE_MODEL}`, {
+        method: 'POST', headers: { Authorization: `Bearer ${creds.apiToken}` }, body: form,
+        signal: AbortSignal.timeout(120000),
+      }).catch(() => null);
+      const body = cf ? await cf.json().catch(() => null) : null;
+      const img = body?.result?.image;
+      if (cf?.ok && img) {
+        return res.json({ image: `data:image/jpeg;base64,${img}`, model: FACE_MODEL, faceMode: 'ai', source: creds.source, ratio: vertical ? '9:16' : '16:9', style });
+      }
+      const msg = body?.errors?.[0]?.message || '';
+      if (/quota|neuron|limit|exceeded/i.test(msg) || cf?.status === 429) return quotaError();
+      // Fall through to text-to-image + frontend composite (honest fallback).
+    }
+
+    const faceSpace = faceBuf
       ? (vertical ? ' Leave the lower-right corner area clear and simple: the creator face photo will be placed there later, so do not put another close-up face there.' : ' Leave the right side clear and simple: the creator face photo will be placed there later, so do not put another close-up face there.')
       : '';
-    const fullPrompt = `${prompt}. Follow this description exactly: same subject, same action and pose, same colors, same setting and background, nothing extra added and nothing important removed. Clean professional ${shape}, one bold simple subject, high contrast, vibrant but accurate colors, sharp focus, clear readable shapes at small size. ${THUMB_STYLES[style]} ${titleSpace}${faceSpace} Title will be added later as huge readable 2-4 words, so keep that title space truly empty. Absolutely no text, no words, no letters, no numbers, no captions, no watermark, no logo, no border.`;
+    const fullPrompt = `${prompt}. Follow this description exactly: same subject, same action and pose, same colors, same setting and background, nothing extra added and nothing important removed. Clean professional ${shape}, one bold simple subject, high contrast, vibrant but accurate colors, sharp focus, clear readable shapes at small size. Simple realistic look, not futuristic, no sci-fi. ${THUMB_STYLES[style]} ${titleSpace}${faceSpace} Title will be added later as huge colorful readable 2-4 words, so keep that title space truly empty. Absolutely no text, no words, no letters, no numbers, no captions, no watermark, no logo, no border.`;
     const call = (body) => fetch(`https://api.cloudflare.com/client/v4/accounts/${creds.accountId}/ai/run/${MODEL}`, {
       method: 'POST',
       headers: { Authorization: `Bearer ${creds.apiToken}`, 'Content-Type': 'application/json' },
       body: JSON.stringify(body), signal: AbortSignal.timeout(120000),
     });
-    let cf = await call({ prompt: fullPrompt, steps: 6, width: vertical ? 576 : 1024, height: vertical ? 1024 : 576 });
+    let cf = await call({ prompt: fullPrompt, steps: 6, width, height });
     let body = await cf.json().catch(() => null);
     if (!cf.ok || !body?.result?.image) {
-      // Some accounts/models reject size params — retry plain.
       cf = await call({ prompt: fullPrompt, steps: 6 });
       body = await cf.json().catch(() => null);
     }
     if (!cf.ok || !body?.result?.image) {
       const msg = body?.errors?.[0]?.message || '';
       const quota = /quota|neuron|limit|exceeded/i.test(msg) || cf.status === 429;
-      return res.status(quota ? 429 : 502).json({
-        error: quota
-          ? 'Your free Cloudflare limit for today is finished (10,000 Neurons/day, about 130 thumbnails). It resets at 00:00 UTC.'
-          : 'Cloudflare could not generate that image. Check your token has Workers AI permission, then try again.',
-      });
+      if (quota) return quotaError();
+      return res.status(502).json({ error: 'Cloudflare could not generate that image. Check your token has Workers AI permission, then try again.' });
     }
-    res.json({ image: `data:image/jpeg;base64,${body.result.image}`, model: MODEL, source: creds.source, ratio: vertical ? '9:16' : '16:9', style });
+    res.json({ image: `data:image/jpeg;base64,${body.result.image}`, model: MODEL, faceMode: faceBuf ? 'composite-fallback' : 'none', source: creds.source, ratio: vertical ? '9:16' : '16:9', style });
   } catch { res.status(500).json({ error: 'Thumbnail generation failed. Try again.' }); }
 });
 

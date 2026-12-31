@@ -15,6 +15,7 @@ const corsMiddleware = require('./middleware/cors');
 const rateLimitMiddleware = require('./middleware/rateLimit');
 
 app.use(corsMiddleware);
+app.use('/api/thumbnails', express.json({ limit: '3mb' })); // face photo data URL
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
 app.use(rateLimitMiddleware);
