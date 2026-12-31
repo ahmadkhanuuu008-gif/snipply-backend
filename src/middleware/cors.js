@@ -17,5 +17,10 @@ module.exports = cors({
   ],
   credentials: true,
   methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
-  allowedHeaders: ['Content-Type', 'Authorization']
+  // Every custom header the frontend sends must be listed here, or the
+  // browser blocks the request at preflight and fetch() throws before it
+  // reaches the server ("Couldn't reach Snipply"). x-turnstile-token is
+  // sent on clip-starting POSTs; x-asset-kind/x-filename on asset uploads.
+  allowedHeaders: ['Content-Type', 'Authorization', 'x-turnstile-token', 'x-asset-kind', 'x-filename'],
+  maxAge: 86400
 });

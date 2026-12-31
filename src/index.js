@@ -95,8 +95,15 @@ app.use((err, req, res, next) => {
 
 // Hugging Face Spaces (Docker) requires port 7860; keep 3001 as local fallback
 const PORT = process.env.PORT || 7860;
-app.listen(PORT, () => {
+const server = app.listen(PORT, () => {
   console.log(`Snipply backend running on port ${PORT}`);
 });
+// Large uploads (up to 400MB) on slow connections can take far longer than
+// Node's default 5-minute request timeout; a killed socket mid-upload looks
+// like "Couldn't reach Snipply" in the browser. Allow 30 minutes per request.
+server.requestTimeout = 30 * 60 * 1000;
+server.headersTimeout = 65 * 1000;
+server.keepAliveTimeout = 65 * 1000;
+server.timeout = 0;
 
 module.exports = app;

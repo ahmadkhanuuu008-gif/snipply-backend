@@ -13,7 +13,20 @@ const multer = require('multer');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const upload = multer({ dest: path.join(os.tmpdir(), 'snipply-uploads') });
+const MAX_UPLOAD_BYTES = 400 * 1024 * 1024;
+const upload = multer({
+  dest: path.join(os.tmpdir(), 'snipply-uploads'),
+  limits: { fileSize: MAX_UPLOAD_BYTES, files: 1 },
+});
+// Multer errors (e.g. file too large) must return JSON, not Express's
+// default HTML error page, so the frontend can show the real reason.
+const uploadSingle = (req, res, next) => upload.single('file')(req, res, (err) => {
+  if (!err) return next();
+  if (err.code === 'LIMIT_FILE_SIZE') {
+    return res.status(413).json({ error: 'File too large. Free uploads up to 400MB — use a YouTube link for longer videos.' });
+  }
+  return res.status(400).json({ error: err.message || 'Upload failed' });
+});
 
 // GET /api/videos — list user's videos
 router.get('/', auth, async (req, res) => {
@@ -145,13 +158,13 @@ router.post('/:videoId/music-from-url', auth, async (req, res) => {
 
 // Stream a video file directly to storage (for files >50MB where signed URLs fail).
 // Requires an existing draft video (created via /upload-url).
-router.post('/:videoId/upload', auth, upload.single('file'), async (req, res) => {
+router.post('/:videoId/upload', auth, uploadSingle, async (req, res) => {
   try {
     if (!req.file) return res.status(400).json({ error: 'No file provided' });
     const { data: video, error: vErr } = await supabase.from('videos').select('id,file_key,status')
       .eq('id', req.params.videoId).eq('user_id', req.user.id).single();
     if (vErr || !video || !['draft', 'failed'].includes(video.status)) {
-      fs.unlinkSync(req.file.path);
+      try { fs.unlinkSync(req.file.path); } catch {}
       return res.status(404).json({ error: 'Editable video not found' });
     }
     const fileKey = video.file_key || `uploads/${req.user.id}/${uuidv4()}-${(req.file.originalname || 'video.mp4').replace(/[^a-zA-Z0-9._-]/g, '_')}`;
@@ -159,7 +172,7 @@ router.post('/:videoId/upload', auth, upload.single('file'), async (req, res) =>
     // larger than Supabase's 50MB per-object cap across part objects and
     // writes a manifest, so uploads keep working up to 400MB.
     const { parts } = await uploadVideoFile(req.file.path, fileKey, req.file.mimetype || 'video/mp4');
-    fs.unlinkSync(req.file.path);
+    try { fs.unlinkSync(req.file.path); } catch {}
     if (!video.file_key) {
       await supabase.from('videos').update({ file_key: fileKey }).eq('id', video.id);
     }
