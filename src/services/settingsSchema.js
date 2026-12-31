@@ -15,10 +15,11 @@ const LOOKS = [
   'clean_pop', 'black_white', 'vintage_film', 'soft_matte', 'vivid',
 ];
 
-// The 8 kept Claude banger caption styles (must match captionBanger.js).
+// The 13 kept caption styles (8 Claude banger + 5 hover) (must match captionBanger.js).
 // Old saved style names fall back to the first style, never error.
 const CAPTION_STYLES = [
   'Risk Taker', 'IShowSpeed', 'Real Shamani', 'Green Pop', 'Simple', 'Duo', 'Tokyo', 'Word by Word',
+  'Word Cut', 'Marker Sweep', 'Negative keywords', 'Karaoke', 'Mozi',
 ];
 
 // Languages exposed in the UI. `spoken` feeds Whisper (ISO-639-1),

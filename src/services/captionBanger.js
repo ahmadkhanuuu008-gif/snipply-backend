@@ -8,7 +8,8 @@ const BANGER_STYLES = {"Blueberry":["rise",[["save this for your","J",30,"#fff",
 // Ahmad 2026-12-31: only these 8 styles are listed/resolvable. Removed
 // specs stay in BANGER_STYLES untouched; old ids fall back to Risk Taker
 // (BANGER_TEMPLATES[0]) in captionStyles/settingsSchema.
-const BANGER_NAMES = ['Risk Taker', 'IShowSpeed', 'Real Shamani', 'Green Pop', 'Simple', 'Duo', 'Tokyo', 'Word by Word'];
+const HOVER_NAMES = ['Word Cut', 'Marker Sweep', 'Negative keywords', 'Karaoke', 'Mozi'];
+const BANGER_NAMES = ['Risk Taker', 'IShowSpeed', 'Real Shamani', 'Green Pop', 'Simple', 'Duo', 'Tokyo', 'Word by Word', ...HOVER_NAMES];
 const norm = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9]/g, '');
 const ANIM_ENTRY = { rise: 'rise', fade: 'fade-in', pop: 'pop', blur: 'blur-in',
   slide: 'slide-in-from-left', karaoke: 'highlight', mark: 'highlight', box: 'highlight' };
@@ -38,7 +39,17 @@ function bangerTemplate(name) {
     banger: { anim, lines, frame: (opt && opt.frame) || null },
   };
 }
-const BANGER_TEMPLATES = BANGER_NAMES.map(bangerTemplate);
+const HOVER_META = {
+  'Word Cut': { font:'Inter', bold:true, per:1, hi:'#ffffff', upper:false, stroke:0 },
+  'Marker Sweep': { font:'Bebas Neue', bold:false, per:3, hi:'#b7a6ee', upper:true, stroke:0 },
+  'Negative keywords': { font:'Archivo Black', bold:false, per:3, hi:'#b08068', upper:true, stroke:0 },
+  'Karaoke': { font:'Montserrat', bold:true, per:3, hi:'#16f52e', upper:true, stroke:0.16 },
+  'Mozi': { font:'Montserrat', bold:true, per:3, hi:'#16f52e', upper:true, stroke:0.16 },
+};
+function hoverTemplate(name){ const m=HOVER_META[name]; return { key:norm(name), name, font:m.font, bold:m.bold, italic:false,
+  per:m.per, entry:'highlight', hi:m.hi, hi2:m.hi, text:'#ffffff', upper:m.upper, glow:name==='Negative keywords',
+  stroke:m.stroke, shadow:0.06, scale:1, posY:0.71, width:0.94, effect:'hover', hover:{ name } }; }
+const BANGER_TEMPLATES = BANGER_NAMES.map((n)=> HOVER_META[n] ? hoverTemplate(n) : bangerTemplate(n));
 // Auto Edit keeps ALL 48 caption-studio styles selectable (picker/preview/
 // render there only); Captions page list stays the 8 above.
 const ALL_BANGER_NAMES = Object.keys(BANGER_STYLES);
@@ -57,14 +68,14 @@ function listBangerStyles() {
   return BANGER_TEMPLATES.map((t) => ({
     key: t.key, name: t.name, font: t.font, wordsPerLine: t.per,
     highlight: t.hi, highlight2: t.hi2, uppercase: !!t.upper,
-    animation: t.entry, bangerAnimation: t.banger.anim, effect: 'banger',
+    animation: t.entry, bangerAnimation: t.banger ? t.banger.anim : 'hover', effect: t.hover ? 'hover' : 'banger',
     stack: true, keywordScale: 0, accentFont: null, accentItalic: false,
     textColor: t.text, glow: !!t.glow, stroke: t.stroke, shadow: t.shadow,
-    layout: 'banger', bg: null, italic: !!t.italic, underline: false,
+    layout: t.hover ? 'hover' : 'banger', bg: null, italic: !!t.italic, underline: false,
     spacing: 0, scale: 1, backdrop: false, tilt: false, posY: t.posY,
     width: t.width, alignLeft: false, semanticColors: null, glowColor: null, halo: false,
   }));
 }
-module.exports = { BANGER_STYLES, BANGER_NAMES, BANGER_TEMPLATES, FONT_CODES,
+module.exports = { BANGER_STYLES, BANGER_NAMES, HOVER_NAMES, HOVER_META, BANGER_TEMPLATES, FONT_CODES,
   ALL_BANGER_NAMES, ALL_BANGER_TEMPLATES, resolveAnyBangerStyle,
   parseFont, firstColor, resolveBangerStyle, listBangerStyles, norm };

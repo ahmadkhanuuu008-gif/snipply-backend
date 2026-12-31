@@ -95,8 +95,8 @@ router.post('/generate', auth, async (req, res) => {
     // Title is added later by the frontend canvas, so the image itself
     // must stay text-free with clear space where the title will sit.
     const titleSpace = title
-      ? 'Keep the left third of the frame simple, darker and uncluttered as empty space for a big title that will be added later; place the main subject on the right side.'
-      : 'Balanced wide 16:9 composition with the main subject large and clear.';
+      ? 'Composition like a professional YouTube thumbnail: the person/subject large on the RIGHT side of the frame, pointing or looking toward the left/center object; the main object (car/product/thing) large in the center-left; keep the left-middle area over the scene clear and uncluttered for a big bold yellow title with black outline that will be added later by software (do not draw the title).'
+      : 'Composition like a professional YouTube thumbnail: the person/subject large on the RIGHT side pointing or looking toward the left/center object, main object large in the center-left, balanced wide 16:9.';
     const fullPrompt = `${prompt}. Follow this description exactly: same subject, same action and pose, same colors, same setting and background, nothing extra added and nothing important removed. Clean professional YouTube thumbnail, wide 16:9, one bold simple subject, high contrast, vibrant but accurate colors, sharp focus, clear readable shapes at small size. ${titleSpace} Absolutely no text, no words, no letters, no numbers, no captions, no watermark, no logo, no border.`;
     const call = (body) => fetch(`https://api.cloudflare.com/client/v4/accounts/${creds.accountId}/ai/run/${MODEL}`, {
       method: 'POST',

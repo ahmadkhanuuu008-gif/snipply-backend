@@ -6,20 +6,20 @@ const { BANGER_NAMES } = require('../src/services/captionBanger');
 const { buildAssFile } = require('../src/services/captions');
 const { CAPTION_STYLES, validateSettings } = require('../src/services/settingsSchema');
 
-test('exactly the 48 banger styles, in order', () => {
-  assert.strictEqual(BANGER_NAMES.length, 48);
+test('exactly the 13 kept styles (8 banger + 5 hover), in order', () => {
+  assert.strictEqual(BANGER_NAMES.length, 13);
   assert.deepStrictEqual(listCaptionStyles().map((s) => s.name), BANGER_NAMES);
   assert.deepStrictEqual(CAPTION_STYLES, BANGER_NAMES);
-  assert.strictEqual(BANGER_NAMES[0], 'Blueberry');
-  assert.strictEqual(BANGER_NAMES[47], 'Pure Art');
+  assert.strictEqual(BANGER_NAMES[0], 'Risk Taker');
+  assert.deepStrictEqual(BANGER_NAMES.slice(8), ['Word Cut','Marker Sweep','Negative keywords','Karaoke','Mozi']);
 });
 test('old style ids fall back to first banger style', () => {
-  assert.strictEqual(resolveCaptionStyle('Hustle').name, 'Blueberry');
-  assert.strictEqual(resolveCaptionStyle('clean').name, 'Blueberry');
+  assert.strictEqual(resolveCaptionStyle('Hustle').name, 'Risk Taker');
+  assert.strictEqual(resolveCaptionStyle('clean').name, 'Risk Taker');
   assert.strictEqual(resolveCaptionStyle('Real Shamani').name, 'Real Shamani');
   const { settings, ok } = validateSettings({ captionStyle: 'Neon' });
   assert.strictEqual(ok, true);
-  assert.strictEqual(settings.captionStyle, 'Blueberry');
+  assert.strictEqual(settings.captionStyle, 'Risk Taker');
 });
 test('every banger style renders ASS dialogue lines', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'snipply-banger-'));

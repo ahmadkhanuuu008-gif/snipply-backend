@@ -233,6 +233,51 @@ const SCRAMBLE = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789@#$%';
 const scramble = (word, seed) => word.split('').map((c, i) =>
   (/[a-z0-9]/i.test(c) ? SCRAMBLE[(seed * 7 + i * 13) % SCRAMBLE.length] : c)).join('');
 
+
+// ── Hover captions: ASS approximation of hover-captions.html engine ──
+// Exact fonts/colours/sizes; ASS limits: marker sweep = thick purple
+// outline, gradient = #b08068, glow = blurred outline, fade = \fad.
+function hoverDialogues(e, tpl, ctx) {
+  const { capX, capY, playW, playH, captionSize, captionOpacity, fmt, esc } = ctx;
+  const ov = ctx.ov || {}; const name = tpl.name;
+  const u = Math.min(playW, playH * 1.3) * (captionSize / 20);
+  const base = { 'Word Cut':.12,'Marker Sweep':.13,'Negative keywords':.135,'Karaoke':.114,'Mozi':.138 }[name] || .12;
+  const fs = Math.max(8, Math.round(base * u));
+  const clean = (w) => String(w.word||'').replace(/[^\p{L}\p{N}]/gu,'');
+  const kw = e.words.reduce((a,w)=>clean(w).length>=6&&(!a||w.word.length>a.word.length)?w:a,null);
+  const split = (pg) => pg.length<2?[pg]:pg.length===2?[pg.slice(0,1),pg.slice(1)]:pg[0].word.length>=6?[pg.slice(0,1),pg.slice(1)]:[pg.slice(0,2),pg.slice(2)];
+  const lines = (name==='Marker Sweep'||name==='Word Cut'||(name==='Negative keywords'&&!kw)) ? [e.words] : split(e.words);
+  const family = (ov.primaryFont && /^[A-Za-z0-9 _-]+$/.test(ov.primaryFont)) ? ov.primaryFont : tpl.font;
+  const out = [];
+  e.words.forEach((w,i)=>{
+    const stepStart = i===0 ? e.start : Math.max(e.start,w.start);
+    const stepEnd = i+1<e.words.length ? Math.max(stepStart+0.05,e.words[i+1].start) : e.end;
+    if (stepEnd<=stepStart) return;
+    lines.forEach((line,li)=>{
+      const y = Math.round(capY + (li-(lines.length-1)/2)*fs*1.15*((ov.lineSpacing||100)/100));
+      const parts = line.map((q)=>{
+        const gi = e.words.indexOf(q), active = gi===i, on = gi<=i;
+        let text = q.word;
+        if (ov.case==='uppercase'||(name!=='Word Cut'&&ov.case!=='lowercase'&&ov.case!=='asTyped')) text=text.toUpperCase();
+        if (ov.case==='lowercase') text=text.toLowerCase();
+        let fill = ov.textColor || '#ffffff', extra='';
+        if (name==='Marker Sweep'){ if(!on) extra+='\\alpha&HFF&'; else if(active) extra+='\\fad(200,0)';
+          if(q===kw&&on) extra+=`\\3c${hexToAss(ov.highlightColor||'#b7a6ee')}&\\bord${Math.max(2,Math.round(fs*.32))}\\shad0\\fscx132\\fscy132`; }
+        if (name==='Negative keywords'){ fill = q===kw ? (ov.highlightColor||'#b08068') : fill;
+          extra+=`\\3c${hexToAss(q===kw?'#d99678':'#ffffff',55)}&\\bord${Math.max(1,Math.round(fs*.08))}\\blur${(fs*.12).toFixed(1)}\\shad0`; }
+        if (name==='Karaoke'){ if(active){fill=ov.highlightColor||'#16f52e';extra+='\\fscx127\\fscy127';}
+          extra+=`\\3c${hexToAss('#000000')}&\\bord${Math.max(1,Math.round(fs*.16))}\\shad0`; }
+        if (name==='Mozi'){ if(q===e.words[e.words.length-1]) fill=ov.highlightColor||'#16f52e';
+          extra+=`\\3c${hexToAss('#000000')}&\\bord${Math.max(1,Math.round(fs*.16))}\\shad0`; }
+        if (ov.underline) extra+='\\u1';
+        return `{\\1c${hexToAss(fill,captionOpacity)}&${extra}}${esc(text)}`;
+      });
+      out.push(`Dialogue: 1,${fmt(stepStart)},${fmt(stepEnd)},Snipply,,0,0,0,,{\\an5\\pos(${capX},${y})\\fn${family}\\b${tpl.bold?1:0}\\fs${fs}}${parts.join(' ')}`);
+    });
+  });
+  return out;
+}
+
 // ── Banger styles: ASS/libass approximation of the CaptionFX canvas spec ──
 // Same page layout as the preview: a page holds as many real words as the
 // style's sample, split across its lines in the same proportions, each line
@@ -528,8 +573,8 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
     : tpl && tpl.posY ? Math.round(tpl.posY*playH) : Math.round(playH - marginV - fontSize * 0.55);
 
   for (const e of events) {
-    if (tpl && tpl.banger && Array.isArray(e.words) && e.words.length) {
-      dialogues.push(...bangerDialogues(e, tpl,
+    if (tpl && (tpl.banger || tpl.hover) && Array.isArray(e.words) && e.words.length) {
+      dialogues.push(...(tpl.hover ? hoverDialogues : bangerDialogues)(e, tpl,
         { capX, capY, playW, playH, captionSize, captionOpacity, fmt, esc,
           ov: {
             primaryFont: style.primaryFont || null,
