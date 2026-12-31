@@ -1,7 +1,7 @@
 const supabase = require('../config/supabase');
 const { MONTHLY_CREDITS, CREDIT_COSTS, costForWorkflow, needsReset, balanceOf } = require('../services/credits');
 
-// Credits gate: 60 credits/month per signed-in user. A run is blocked when
+// Credits gate: 3600 credits/month per signed-in user. A run is blocked when
 // the balance cannot cover its cost (balance 0 = limit reached, cannot clip).
 // Credits burn only after success (worker / Auto Edit), so failures are free.
 // Usage: usageLimit (cost from body settings.workflow) or usageLimit(cost).
@@ -24,7 +24,7 @@ function usageLimit(costOrReq, res, next) {
       if (needsReset(user.last_reset)) {
         const { error: resetError } = await supabase.from('users').update({
           credits_used: 0,
-          credits_limit: user.credits_limit > 0 ? user.credits_limit : MONTHLY_CREDITS,
+          credits_limit: Math.max(user.credits_limit > 0 ? user.credits_limit : 0, MONTHLY_CREDITS),
           clips_this_month: 0,
           last_reset: new Date().toISOString(),
         }).eq('id', req.user.id);
@@ -33,7 +33,7 @@ function usageLimit(costOrReq, res, next) {
           return res2.status(503).json({ error: 'Credits check unavailable — try again shortly', code: 'credits_check_failed' });
         }
         user.credits_used = 0;
-        if (!(user.credits_limit > 0)) user.credits_limit = MONTHLY_CREDITS;
+        if (!(user.credits_limit >= MONTHLY_CREDITS)) user.credits_limit = MONTHLY_CREDITS;
       }
 
       const { balance, used, limit } = balanceOf(user);

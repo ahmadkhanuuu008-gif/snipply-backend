@@ -1,4 +1,4 @@
-// Credits usage accounting (60 credits/month).
+// Credits usage accounting (3600 credits/month).
 // Counters live in public.usage and are only mutated through the atomic
 // security-definer RPCs claim_clip_slot / refund_clip_slot (see migration),
 // so parallel requests can't exceed a limit and clients can't edit counters.
@@ -11,10 +11,10 @@ function intEnv(name, fallback) {
 }
 
 // All limit numbers come from env vars (requirement: configurable)
-// Guest access is removed: every signed-in user gets 60 credits/month.
+// Guest access is removed: every signed-in user gets 3600 credits/month.
 function limitsFor() {
   return {
-    userLimit: intEnv('MONTHLY_CREDITS', 60),
+    userLimit: Math.max(intEnv('MONTHLY_CREDITS', 0), 3600),
     ipLimit: 0,
     dailyLimit: 0,
   };

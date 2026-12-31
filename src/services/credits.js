@@ -1,12 +1,12 @@
-// Snipply credits: every signed-in user gets 60 credits/month.
-// Costs are designed so a full AI clipping run (~10 runs/month) is the
-// main spend; captions-only and Auto Edit runs are cheaper.
+// Snipply credits: every signed-in user gets 3600 credits/month.
+// Costs: AI Clipper 6, Add Captions 3, Auto Edit 3 (about 600 clipping
+// runs/month at the full allowance).
 // Credits burn only after a job succeeds, so failed jobs are free.
 const supabase = require('../config/supabase');
 
 const MONTHLY_CREDITS = (() => {
   const n = parseInt(process.env.MONTHLY_CREDITS ?? '', 10);
-  return Number.isFinite(n) && n > 0 ? n : 60;
+  return Math.max(Number.isFinite(n) && n > 0 ? n : 0, 3600);
 })();
 
 const CREDIT_COSTS = { clipping: 6, captions: 3, autoEdit: 3 };
@@ -24,7 +24,7 @@ function needsReset(lastReset, now = new Date()) {
 }
 
 function balanceOf(user) {
-  const limit = user?.credits_limit > 0 ? user.credits_limit : MONTHLY_CREDITS;
+  const limit = Math.max(user?.credits_limit > 0 ? user.credits_limit : 0, MONTHLY_CREDITS);
   const used = needsReset(user?.last_reset) ? 0 : (user?.credits_used || 0);
   return { balance: Math.max(0, limit - used), used, limit };
 }
@@ -59,7 +59,7 @@ async function burnCredits(userId, cost) {
     const reset = needsReset(u.last_reset);
     await supabase.from('users').update({
       credits_used: (reset ? 0 : (u.credits_used || 0)) + cost,
-      credits_limit: u.credits_limit > 0 ? u.credits_limit : MONTHLY_CREDITS,
+      credits_limit: Math.max(u.credits_limit > 0 ? u.credits_limit : 0, MONTHLY_CREDITS),
       clips_this_month: (reset ? 0 : (u.clips_this_month || 0)) + 1,
       ...(reset ? { last_reset: new Date().toISOString() } : {}),
     }).eq('id', userId);
