@@ -12,6 +12,7 @@ const path = require('path');
 const { getSignedUrl, uploadFile, downloadVideoFile } = require('../services/storage');
 const { extractAudioWav, getVideoDuration } = require('../services/ffmpeg');
 const { transcribeAudio } = require('../services/whisper');
+const { sanitizeBrowserTranscript } = require('../services/browserTranscript');
 const { renderAutoEdit } = require('../services/autoEdit');
 const { wordsFromSegments } = require('../services/captions');
 const { enrichClipMetadata } = require('../services/clipMetadata');
@@ -66,7 +67,7 @@ async function download(url, dest) {
   fs.writeFileSync(dest, Buffer.from(await resp.arrayBuffer()));
 }
 
-async function processAutoEdit(video, userId, exportSize, captionStyle = 'Blueberry', customize = {}, motionGraphics = true) {
+async function processAutoEdit(video, userId, exportSize, captionStyle = 'Blueberry', customize = {}, motionGraphics = true, browserTranscript = null) {
   const setStatus = (status, extra = {}) => supabase.from('videos').update({ status, ...extra }).eq('id', video.id);
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'snipply-autoedit-'));
   try {
@@ -77,9 +78,15 @@ async function processAutoEdit(video, userId, exportSize, captionStyle = 'Bluebe
     if (!duration || duration < 1) throw new Error('Could not read this video. Upload an MP4/MOV talking video.');
     if (duration > MAX_DURATION) throw new Error(`Auto Edit supports videos up to ${MAX_DURATION / 60} minutes for now.`);
     await setStatus('transcribing');
-    const wav = path.join(tmpDir, 'audio.wav');
-    await extractAudioWav(inputPath, wav);
-    const transcription = await transcribeAudio(wav, { language: video.settings?.spokenLanguage });
+    // Browser Whisper primary (unlimited/free), Groq fallback.
+    let transcription = sanitizeBrowserTranscript(browserTranscript, duration);
+    if (transcription) console.log(`[auto-edit] transcription source=browser-whisper words=${transcription.words.length}`);
+    else {
+      const wav = path.join(tmpDir, 'audio.wav');
+      await extractAudioWav(inputPath, wav);
+      transcription = await transcribeAudio(wav, { language: video.settings?.spokenLanguage });
+      console.log('[auto-edit] transcription source=groq-fallback');
+    }
     let words = (transcription.words || []).filter((w) => w.word && w.word.trim());
     if (!words.length && transcription.segments?.length) words = wordsFromSegments(transcription.segments);
     if (!words.length) throw new Error('No speech found. Auto Edit needs a talking video with clear voice.');
@@ -156,7 +163,7 @@ router.post('/:videoId/process', auth, turnstile, usageLimit(3), async (req, res
     if (active.includes(video.status)) return res.status(409).json({ error: 'This video is already being edited' });
     await supabase.from('videos').update({ status: 'queued',
       settings: { ...(video.settings || {}), workflow: 'auto-edit', autoEditStyle: captionStyle, exportSize } }).eq('id', video.id);
-    enqueue(() => processAutoEdit(video, req.user.id, exportSize, captionStyle, customize, motionGraphics));
+    enqueue(() => processAutoEdit(video, req.user.id, exportSize, captionStyle, customize, motionGraphics, req.body?.browserTranscript || null));
     res.json({ message: 'Auto Edit started', videoId: video.id, queued: queue.length });
   } catch (err) { res.status(500).json({ error: err.message }); }
 });

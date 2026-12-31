@@ -7,6 +7,7 @@ const { getPresignedDownloadUrl, deleteFile, uploadFile, downloadVideoFile } = r
 const { downloadYouTubeVideo, downloadYouTubeVideoDir } = require('../services/youtube');
 const { extractAudioWav, getVideoDuration, makeClip } = require('../services/ffmpeg');
 const { transcribeAudio } = require('../services/whisper');
+const { sanitizeBrowserTranscript } = require('../services/browserTranscript');
 const { findViralMoments, MOMENTS_MODEL: GEMINI_MODEL } = require('../services/gemini');
 const { findViralMomentsOpenRouter } = require('../services/openrouter');
 const { findViralMomentsGroq, GROQ_MODEL } = require('../services/groqMoments');
@@ -51,7 +52,6 @@ function friendlyError(err) {
 // ── Core pipeline (shared by BullMQ worker and inline fallback) ───────────────
 async function processVideoJob(data) {
   const { videoId, userId, fileKey } = data;
-  if (!process.env.GROQ_API_KEY) throw new Error('GROQ_API_KEY is not set on the server — video processing is unavailable (transcription needs Groq). Set it in Railway variables.');
   const tmpDir = path.join(require('os').tmpdir(), `snipply-${uuidv4()}`);
 
   try {
@@ -140,9 +140,18 @@ async function processVideoJob(data) {
     let transcription = null;
     let transcript = '';
     try {
-      const audioPath = path.join(tmpDir, 'audio.wav');
-      await extractAudioWav(videoPath, audioPath);
-      transcription = await transcribeAudio(audioPath, { language: settings.spokenLanguage });
+      // PRIMARY: Browser Whisper transcript from the user's device
+      // (unlimited/free). FALLBACK: Groq Whisper (YouTube links, library
+      // clips, or any browser failure) — never the other way round.
+      transcription = sanitizeBrowserTranscript(settings.browserTranscript, duration);
+      if (transcription) {
+        console.log(`[worker] transcription source=browser-whisper words=${transcription.words.length}`);
+      } else {
+        const audioPath = path.join(tmpDir, 'audio.wav');
+        await extractAudioWav(videoPath, audioPath);
+        transcription = await transcribeAudio(audioPath, { language: settings.spokenLanguage });
+        console.log('[worker] transcription source=groq-fallback');
+      }
       // Segment -> word fallback when Whisper returns no word timestamps.
       if ((!transcription.words || !transcription.words.length) && transcription.segments?.length) {
         transcription.words = wordsFromSegments(transcription.segments);

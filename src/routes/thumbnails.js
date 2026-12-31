@@ -115,29 +115,7 @@ router.post('/generate', auth, async (req, res) => {
     const style = THUMB_STYLES[req.body?.style] ? req.body.style : 'viral';
     if (!prompt) return res.status(400).json({ error: 'Describe your thumbnail first.' });
     const creds = await getCreds(req.user.id);
-    if (!creds && !req.body?.faceImage) {
-      // No Cloudflare BYOK key: SenseNova U1.5 Lite via Xkiro, 20 free/day
-      // shared across ALL Snipply users on Ahmad's account (then 402 at $0
-      // wallet — never spends). BYOK Cloudflare stays the primary path.
-      try {
-        const { xkiroImage, xkiroJob, parseJson, xkiroKeys, IMAGE_MODEL } = require('../services/xkiro');
-        if (xkiroKeys().length) {
-          const styleText = THUMB_STYLES[style];
-          let imgPrompt = `${prompt}. ${styleText} Clean professional ${vertical ? 'vertical 9:16' : 'wide 16:9'} YouTube thumbnail, one bold subject, high contrast, simple realistic, not futuristic. Keep ${vertical ? 'top' : 'left-middle'} empty for a big title added later. No text, no words, no letters, no watermark, no logo.`;
-          try { // SenseNova Flash-Lite tidies the prompt (6s, optional)
-            const { out } = await xkiroJob('thumbnailPrompt',
-              [{ role: 'user', content: `Rewrite as one vivid image-generation prompt, keep every subject/color/setting detail, keep the empty title space and no-text rule. Return ONLY JSON {"prompt":"..."}\n\n${imgPrompt}` }],
-              { timeoutMs: 6000, validate: (raw) => String(parseJson(raw).prompt || '').slice(0, 1500) || null });
-            if (out) imgPrompt = out;
-          } catch {}
-          const url = await xkiroImage(imgPrompt, vertical ? '9:16' : '16:9');
-          return res.json({ image: url, model: IMAGE_MODEL, faceMode: 'none', source: 'xkiro-free',
-            ratio: vertical ? '9:16' : '16:9', style,
-            note: 'Free shared pool: 20/day for all Snipply users. Connect Cloudflare for your own ~130/day.' });
-        }
-      } catch (e) { console.log(`[thumbnails] Xkiro free image failed: ${e.message.slice(0, 140)}`); }
-    }
-    if (!creds) return res.status(400).json({ error: 'Connect Cloudflare first: paste your Account ID and Workers AI token above. (The shared free pool of 20/day may be finished today.)', code: 'cloudflare_not_connected' });
+    if (!creds) return res.status(400).json({ error: 'Connect Cloudflare first: paste your Account ID and Workers AI token above. Your own free Cloudflare gives you about 130 thumbnails a day.', code: 'cloudflare_not_connected' });
     // User scene FIRST and verbatim (models weight early tokens): subject,
     // action, colors and setting must match exactly; style rules after.
     // Title is added later by the frontend canvas, so the image itself

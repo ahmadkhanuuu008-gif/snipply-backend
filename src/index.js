@@ -16,6 +16,9 @@ const rateLimitMiddleware = require('./middleware/rateLimit');
 
 app.use(corsMiddleware);
 app.use('/api/thumbnails', express.json({ limit: '3mb' })); // face photo data URL
+// Browser Whisper transcripts (word timestamps) ride in process requests.
+app.use('/api/videos', express.json({ limit: '5mb' }));
+app.use('/api/auto-edit', express.json({ limit: '5mb' }));
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
 app.use(rateLimitMiddleware);
@@ -47,9 +50,12 @@ function healthPayload() {
   const groq = !!process.env.GROQ_API_KEY;
   const turnstile = !!(process.env.TURNSTILE_SECRET_KEY && process.env.TURNSTILE_SITE_KEY);
   return {
-    status: groq ? 'ok' : 'degraded',
+    // Browser Whisper is primary transcription (unlimited, user device);
+    // Groq is fallback for links/library/failed browser runs.
+    status: 'ok',
     service: 'snipply-backend',
-    processing_ready: groq,
+    processing_ready: true,
+    transcription_primary: 'browser-whisper',
     checks: {
       groq_api_key: groq ? 'set' : 'MISSING — video processing will fail',
       turnstile: turnstile ? 'enforced' : 'not configured — bot protection off',

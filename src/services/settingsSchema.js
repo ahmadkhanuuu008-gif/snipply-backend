@@ -287,6 +287,8 @@ function validateSettings(input) {
     sourceClipId: typeof s.sourceClipId === 'string' && /^[A-Za-z0-9-]{1,80}$/.test(s.sourceClipId) ? s.sourceClipId : null,
     // Per-clip metadata stored live-compatibly when clips columns are absent.
     clipMetadata: sanitizeClipMetadata(s.clipMetadata),
+    // Browser Whisper (primary, unlimited) word timestamps; null = Groq fallback.
+    browserTranscript: require('./browserTranscript').sanitizeBrowserTranscript(s.browserTranscript),
     autoEditStyle: typeof s.autoEditStyle === 'string' ? s.autoEditStyle.slice(0, 60) : '',
     motionGraphics: s.motionGraphics === undefined || s.motionGraphics === null ? true : asBool(s.motionGraphics, true),
     musicFileKey: typeof s.musicFileKey === 'string' && /^music\/[A-Za-z0-9/_.-]{1,300}$/.test(s.musicFileKey) ? s.musicFileKey : '',
