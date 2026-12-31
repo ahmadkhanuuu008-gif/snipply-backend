@@ -72,9 +72,26 @@ function rateLimited(id) { const now = Date.now(); const a = (hits.get(id) || []
 router.get('/', (req, res) => res.json({
   name: 'Snipply MCP', transport: 'Streamable HTTP (JSON-RPC 2.0)', endpoint: 'https://snipply-backend-production.up.railway.app/mcp',
   connect: 'Create your MCP access token in Snipply Settings > MCP, then add this server in Claude, ChatGPT, or any MCP agent with header Authorization: Bearer <your token>.',
-  page: 'https://snipplytools.vercel.app/mcp', monthly_credits: 100, costs: K.COSTS, example: K.EXAMPLE,
+  page: 'https://snipplytools.vercel.app/mcp', setup_command: 'Set up Snipply from https://snipplytools.vercel.app/mcp', setup_text: 'https://snipply-backend-production.up.railway.app/mcp/setup.txt', logo: 'https://snipplytools.vercel.app/favicon.svg', monthly_credits: 100, costs: K.COSTS, example: K.EXAMPLE,
   tools: TOOLS.map((t) => ({ name: t.name, description: t.description })),
 }));
+
+
+const SETUP = `Set up Snipply (MCP) for this user. Do it yourself, step by step:
+
+1. Snipply MCP server (Streamable HTTP): https://snipply-backend-production.up.railway.app/mcp
+2. Ask the user for their Snipply MCP token. They create it free at https://snipplytools.vercel.app/settings#mcp (Settings > MCP > Create MCP token, shown once). Never invent a token.
+3. Add an MCP server named exactly "Snipply" (normal Snipply logo: https://snipplytools.vercel.app/favicon.svg) with that URL and header: Authorization: Bearer <token>
+   Config example:
+   {"mcpServers":{"Snipply":{"url":"https://snipply-backend-production.up.railway.app/mcp","headers":{"Authorization":"Bearer <token>"}}}}
+4. Restart/reload MCP if your agent needs it, then call snipply_usage to verify the connection and show the user their credits.
+5. Tools: snipply_ai_clipper (50 credits, 10 strong clips), snipply_add_captions (5/video), snipply_auto_edit (15), snipply_thumbnail (0, up to 173/day on user's own Cloudflare), snipply_reframe (1/clip), snipply_usage, snipply_refund_failed_render.
+6. 100 free credits/month. When credits finish, tell the user the reset date from snipply_usage (same date next month from their start date). Rendering runs on the user's computer/agent following the tool plan.
+Human guide: https://snipplytools.vercel.app/mcp
+`;
+router.get('/setup.txt', (req, res) => res.type('text/plain').send(SETUP));
+router.get('/setup', (req, res) => res.type('text/plain').send(SETUP));
+router.get('/manifest.json', (req, res) => res.json({ name: 'Snipply', title: 'Snipply', logo: 'https://snipplytools.vercel.app/favicon.svg', icon: 'https://snipplytools.vercel.app/favicon.svg', mcp_url: 'https://snipply-backend-production.up.railway.app/mcp', transport: 'streamable-http', auth: { type: 'bearer', token_page: 'https://snipplytools.vercel.app/settings#mcp' }, setup_command: 'Set up Snipply from https://snipplytools.vercel.app/mcp', setup_text: 'https://snipply-backend-production.up.railway.app/mcp/setup.txt', tools: TOOLS.map((t) => t.name), monthly_credits: 100, costs: K.COSTS }));
 
 router.post('/', async (req, res) => {
   const msg = req.body || {};
@@ -85,7 +102,7 @@ router.post('/', async (req, res) => {
     if (msg.method === 'initialize') return reply({
       protocolVersion: msg.params?.protocolVersion || '2025-03-26',
       capabilities: { tools: { listChanged: false } },
-      serverInfo: { name: 'snipply', title: 'Snipply MCP', version: '1.0.0' },
+      serverInfo: { name: 'Snipply', title: 'Snipply', version: '1.0.0', icons: [{ src: 'https://snipplytools.vercel.app/favicon.svg', mimeType: 'image/svg+xml' }] },
       instructions: 'Snipply MCP: AI Clipper, Add Captions, Auto Edit, Thumbnail Maker and Reframing for any AI agent. 100 free credits/month; rendering runs on the user computer/agent following the returned plan.',
     });
     if (msg.method === 'notifications/initialized' || msg.method === 'notifications/cancelled') return res.status(202).end();
