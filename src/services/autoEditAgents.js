@@ -73,7 +73,10 @@ function resolveAgentLanes(role, env = process.env) {
   if (env.GROQ_API_KEY) shared.push({ provider: 'groq', key: env.GROQ_API_KEY });
   if (env.GEMINI_API_KEY) shared.push({ provider: 'gemini', key: env.GEMINI_API_KEY });
   if (env.OPENROUTER_API_KEY) shared.push({ provider: 'openrouter', key: env.OPENROUTER_API_KEY });
-  for (const key of require('./xkiro').xkiroKeys(env)) shared.push({ provider: 'xkiro', key });
+  // One Xkiro lane per agent role (hook/caption/motion/qc spread across
+  // XKIRO_API_KEY / _2 quotas) — not every key on every agent.
+  const lane = require('./xkiro').xkiroLane(role, env);
+  if (lane) shared.push({ provider: 'xkiro', key: lane.key });
   return { lanes: shared, source: 'shared keys' };
 }
 
@@ -87,7 +90,7 @@ function agentPoolSummary(env = process.env) {
   return out;
 }
 
-async function callProvider(provider, key, prompt, timeoutMs) {
+async function callProvider(provider, key, prompt, timeoutMs, role = 'motion') {
   const parse = (txt) => { const m = String(txt || '').match(/\{[\s\S]*\}/); return m ? JSON.parse(m[0]) : null; };
   const race = (p) => Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), timeoutMs))]);
   if (provider === 'groq') {
@@ -103,8 +106,14 @@ async function callProvider(provider, key, prompt, timeoutMs) {
     return parse(r.response.text());
   }
   if (provider === 'xkiro') {
-    const { xkiroChat, XKIRO_MODEL } = require('./xkiro');
-    return parse(await xkiroChat(key, XKIRO_MODEL(), [{ role: 'user', content: prompt }], timeoutMs));
+    const { xkiroChat, jobModels } = require('./xkiro');
+    // This agent's own assigned model; fallback model only if it fails.
+    const { primary, fallback } = jobModels(role);
+    for (const model of [...primary, ...fallback]) {
+      try { const out = parse(await xkiroChat(key, model, [{ role: 'user', content: prompt }], timeoutMs));
+        if (out) return out; } catch {}
+    }
+    return null;
   }
   const { openRouterChat } = require('./openrouter');
   for (const model of ['deepseek/deepseek-chat:free', 'moonshotai/kimi-k2:free']) {
@@ -119,7 +128,7 @@ async function llmJson(prompt, { role = 'motion', timeoutMs = 9000, env = proces
   if (!lanes.length) return null;
   try {
     return await Promise.any(lanes.map(async (lane) => {
-      const data = await call(lane.provider, lane.key, prompt, timeoutMs);
+      const data = await call(lane.provider, lane.key, prompt, timeoutMs, role);
       if (!data) throw new Error('no json');
       return { data, via: lane.provider[0].toUpperCase() + lane.provider.slice(1), role };
     }));

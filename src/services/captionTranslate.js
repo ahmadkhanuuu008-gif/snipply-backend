@@ -76,14 +76,30 @@ async function translateWhisperData(whisperData, language) {
 
   let translated;
   try {
-    translated = await translateLinesGroq(lines, language);
-  } catch (err1) {
-    console.log(`[translate] Groq failed: ${err1.message.slice(0, 120)}`);
+    // Xkiro assigned model first: Cohere Command A Translate for languages,
+    // Qwen3.7 Plus for Hinglish (Roman Hindi/Urdu). Groq/Gemini fallback.
+    const { xkiroJob, parseJson, xkiroKeys } = require('./xkiro');
+    if (!xkiroKeys().length) throw new Error('no xkiro key');
+    const job = isHinglish(language) ? 'hinglish' : 'translate';
+    const { out } = await xkiroJob(job, [{ role: 'user', content: translatePrompt(lines, language) }],
+      { timeoutMs: 15000, validate: (raw) => {
+        const parsed = parseJson(raw);
+        if (!Array.isArray(parsed.lines) || parsed.lines.length !== lines.length) return null;
+        return parsed.lines.map((l) => String(l).trim());
+      } });
+    translated = out;
+  } catch (err0) {
+    console.log(`[translate] Xkiro failed: ${err0.message.slice(0, 120)} — Groq fallback`);
     try {
-      translated = await translateLinesGemini(lines, language);
-    } catch (err2) {
-      console.log(`[translate] Gemini failed: ${err2.message.slice(0, 120)} — keeping original`);
-      return whisperData;
+      translated = await translateLinesGroq(lines, language);
+    } catch (err1) {
+      console.log(`[translate] Groq failed: ${err1.message.slice(0, 120)}`);
+      try {
+        translated = await translateLinesGemini(lines, language);
+      } catch (err2) {
+        console.log(`[translate] Gemini failed: ${err2.message.slice(0, 120)} — keeping original`);
+        return whisperData;
+      }
     }
   }
 

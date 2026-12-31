@@ -55,7 +55,7 @@ function healthPayload() {
       admin_secret: process.env.ADMIN_SECRET_KEY ? 'set' : 'MISSING — admin reset disabled',
       // Auto Edit agent pool: providers + key counts per agent, never values.
       autoedit_agents: require('./services/autoEditAgents').agentPoolSummary(),
-      xkiro: { keys: require('./services/xkiro').xkiroKeys().length, model: require('./services/xkiro').XKIRO_MODEL() },
+      xkiro: require('./services/xkiro').xkiroSummary(),
     },
   };
 }

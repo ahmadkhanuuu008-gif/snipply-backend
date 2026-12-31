@@ -13,11 +13,27 @@ function getClient() {
 async function generateHookText(transcript, type = 'viral') {
   const groq = getClient();
   const text = String(transcript || '').trim();
-  if (!groq || !text) return null;
+  if (!text) return null;
   const model = process.env.GROQ_HOOK_MODEL || process.env.GROQ_MOMENTS_MODEL || 'llama-3.3-70b-versatile';
   const kind = type === 'headline'
     ? 'a short headline shown at the top of the whole video'
     : 'a viral hook shown at the top for the first 3 seconds that makes viewers stop scrolling';
+  const promptText =
+          `Write ${kind} for this short video clip. Max 7 words, punchy, ` +
+          `no hashtags, no quotes, no emoji. Return ONLY JSON: {"hook":"..."}\n\n` +
+          `TRANSCRIPT:\n${text.slice(0, 6000)}`;
+  try {
+    const { xkiroJob, parseJson, xkiroKeys } = require('./xkiro');
+    if (xkiroKeys().length) {
+      const { out } = await xkiroJob('title', [{ role: 'user', content: promptText }],
+        { timeoutMs: 10000, validate: (raw) => {
+          const h = String(parseJson(raw).hook || '').replace(/["#]/g, '').trim().slice(0, 90);
+          return h || null;
+        } });
+      if (out) return out;
+    }
+  } catch (err) { console.log(`[autoHook] Xkiro failed: ${err.message.slice(0, 100)} — Groq fallback`); }
+  if (!groq) return null;
   try {
     const completion = await groq.chat.completions.create({
       model,

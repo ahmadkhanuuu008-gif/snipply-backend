@@ -150,7 +150,7 @@ async function processVideoJob(data) {
     // fallback chain below unchanged (OpenRouter -> Groq).
     try {
       const racers = [findViralMoments(transcript, duration, settings).then((res) => ({ res, model: GEMINI_MODEL }))];
-      if (xkiroKeys().length) racers.push(findViralMomentsXkiro(transcript, duration, settings).then((res) => ({ res, model: XKIRO_MODEL() })));
+      if (xkiroKeys().length) racers.push(findViralMomentsXkiro(transcript, duration, settings).then((res) => ({ res, model: res.model || XKIRO_MODEL() })));
       const { res, model } = await Promise.any(racers);
       moments = res.clips;
       usedModel = model;
