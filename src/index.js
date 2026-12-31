@@ -40,6 +40,8 @@ app.use('/api/admin-analytics', require('./routes/adminAnalytics'));
 app.use('/api', require('./routes/apiKeys'));
 app.use('/api/referral', require('./routes/referral'));
 app.use('/mcp', require('./routes/mcp'));
+// MCP OAuth discovery + sign-in connect (Claude/ChatGPT custom connectors)
+app.use(require('./routes/oauth'));
 
 // Start the video processing worker (BullMQ consumer) in this process
 try {

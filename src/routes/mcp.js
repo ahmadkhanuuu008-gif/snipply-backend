@@ -71,7 +71,7 @@ function rateLimited(id) { const now = Date.now(); const a = (hits.get(id) || []
 
 router.get('/', (req, res) => res.json({
   name: 'Snipply MCP', transport: 'Streamable HTTP (JSON-RPC 2.0)', endpoint: 'https://snipply-backend-production.up.railway.app/mcp',
-  connect: 'Create your MCP access token in Snipply Settings > MCP, then add this server in Claude, ChatGPT, or any MCP agent with header Authorization: Bearer <your token>.',
+  connect: 'Paste this Connector URL into Claude/ChatGPT custom connectors and click Connect — sign in to Snipply, no token paste. OAuth discovery: https://snipply-backend-production.up.railway.app/.well-known/oauth-protected-resource', sign_in: 'Required (Snipply account)',
   page: 'https://snipplytools.vercel.app/mcp', setup_command: 'Set up Snipply from https://snipplytools.vercel.app/mcp', setup_text: 'https://snipply-backend-production.up.railway.app/mcp/setup.txt', logo: 'https://snipplytools.vercel.app/favicon.svg', monthly_credits: 100, costs: K.COSTS, example: K.EXAMPLE,
   tools: TOOLS.map((t) => ({ name: t.name, description: t.description })),
 }));
@@ -79,19 +79,17 @@ router.get('/', (req, res) => res.json({
 
 const SETUP = `Set up Snipply (MCP) for this user. Do it yourself, step by step:
 
-1. Snipply MCP server (Streamable HTTP): https://snipply-backend-production.up.railway.app/mcp
-2. Ask the user for their Snipply MCP token. They create it free at https://snipplytools.vercel.app/settings#mcp (Settings > MCP > Create MCP token, shown once). Never invent a token.
-3. Add an MCP server named exactly "Snipply" (normal Snipply logo: https://snipplytools.vercel.app/favicon.svg) with that URL and header: Authorization: Bearer <token>
-   Config example:
-   {"mcpServers":{"Snipply":{"url":"https://snipply-backend-production.up.railway.app/mcp","headers":{"Authorization":"Bearer <token>"}}}}
-4. Restart/reload MCP if your agent needs it, then call snipply_usage to verify the connection and show the user their credits.
+1. Connector URL (Streamable HTTP): https://snipply-backend-production.up.railway.app/mcp
+2. Add it as a custom connector / MCP server named exactly "Snipply" (normal Snipply logo: https://snipplytools.vercel.app/favicon.svg). Sign-in required: OAuth discovery at https://snipply-backend-production.up.railway.app/.well-known/oauth-protected-resource — the user just signs in to their Snipply account and approves. No token paste.
+3. Only if your agent cannot do OAuth sign-in: ask the user for an MCP token from https://snipplytools.vercel.app/settings#mcp and use header Authorization: Bearer <token>. Never invent a token.
+4. Verify with snipply_usage and show the user their credits.
 5. Tools: snipply_ai_clipper (50 credits, 10 strong clips), snipply_add_captions (5/video), snipply_auto_edit (15), snipply_thumbnail (0, up to 173/day on user's own Cloudflare), snipply_reframe (1/clip), snipply_usage, snipply_refund_failed_render.
 6. 100 free credits/month. When credits finish, tell the user the reset date from snipply_usage (same date next month from their start date). Rendering runs on the user's computer/agent following the tool plan.
 Human guide: https://snipplytools.vercel.app/mcp
 `;
 router.get('/setup.txt', (req, res) => res.type('text/plain').send(SETUP));
 router.get('/setup', (req, res) => res.type('text/plain').send(SETUP));
-router.get('/manifest.json', (req, res) => res.json({ name: 'Snipply', title: 'Snipply', logo: 'https://snipplytools.vercel.app/favicon.svg', icon: 'https://snipplytools.vercel.app/favicon.svg', mcp_url: 'https://snipply-backend-production.up.railway.app/mcp', transport: 'streamable-http', auth: { type: 'bearer', token_page: 'https://snipplytools.vercel.app/settings#mcp' }, setup_command: 'Set up Snipply from https://snipplytools.vercel.app/mcp', setup_text: 'https://snipply-backend-production.up.railway.app/mcp/setup.txt', tools: TOOLS.map((t) => t.name), monthly_credits: 100, costs: K.COSTS }));
+router.get('/manifest.json', (req, res) => res.json({ name: 'Snipply', title: 'Snipply', logo: 'https://snipplytools.vercel.app/favicon.svg', icon: 'https://snipplytools.vercel.app/favicon.svg', mcp_url: 'https://snipply-backend-production.up.railway.app/mcp', transport: 'streamable-http', auth: { type: 'oauth', sign_in: 'Required (Snipply account)', protected_resource_metadata: 'https://snipply-backend-production.up.railway.app/.well-known/oauth-protected-resource', authorization_server: 'https://snipply-backend-production.up.railway.app' }, setup_command: 'Set up Snipply from https://snipplytools.vercel.app/mcp', setup_text: 'https://snipply-backend-production.up.railway.app/mcp/setup.txt', tools: TOOLS.map((t) => t.name), monthly_credits: 100, costs: K.COSTS }));
 
 router.post('/', async (req, res) => {
   const msg = req.body || {};
@@ -109,7 +107,7 @@ router.post('/', async (req, res) => {
     if (msg.method === 'ping') return reply({});
     const raw = String(req.headers.authorization || '').replace(/^Bearer\s+/i, '') || req.headers['x-snipply-key'];
     const row = await K.byKey(raw);
-    if (!row) return res.status(401).json({ jsonrpc: '2.0', id, error: { code: -32001, message: 'Unauthorized: add header Authorization: Bearer <your Snipply MCP access token> (create it in Snipply Settings > MCP)' } });
+    if (!row) { res.set('WWW-Authenticate', 'Bearer resource_metadata="https://snipply-backend-production.up.railway.app/.well-known/oauth-protected-resource"'); return res.status(401).json({ jsonrpc: '2.0', id, error: { code: -32001, message: 'Unauthorized: sign in to Snipply to connect (OAuth). Connector URL: https://snipply-backend-production.up.railway.app/mcp' } }); }
     if (rateLimited(row.id)) return fail(-32002, 'Rate limit: 60 requests/minute');
     if (msg.method === 'tools/list') return reply({ tools: TOOLS.map(({ name, title, description, inputSchema }) => ({ name, title, description, inputSchema })) });
     if (msg.method === 'tools/call') return reply(await callTool(row, msg.params?.name, msg.params?.arguments || {}));
