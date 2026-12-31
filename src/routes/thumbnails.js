@@ -1,7 +1,7 @@
 // AI thumbnail maker via Cloudflare Workers AI (FLUX.1 Schnell), BYOK:
 // each user pastes their OWN Cloudflare Account ID + Workers AI API token
 // on the Thumbnail Generator page. Free Workers AI = 10,000 Neurons/day
-// per Cloudflare account (~173 FLUX images/day at 1024x576, 4 steps),
+// per Cloudflare account (~130 FLUX images/day at 1024x576, 6 steps for accuracy),
 // shared across that user's own use — not unlimited, not per Snipply user
 // unless they bring their own key. Snipply pays $0.
 //
@@ -85,21 +85,29 @@ router.delete('/key', auth, async (req, res) => {
 // Generate one clean YouTuber-style thumbnail background (16:9).
 router.post('/generate', auth, async (req, res) => {
   try {
-    const prompt = String(req.body?.prompt || '').trim().slice(0, 1500);
+    const prompt = String(req.body?.prompt || '').trim().slice(0, 1200);
+    const title = String(req.body?.title || '').trim().slice(0, 80);
     if (!prompt) return res.status(400).json({ error: 'Describe your thumbnail first.' });
     const creds = await getCreds(req.user.id);
     if (!creds) return res.status(400).json({ error: 'Connect Cloudflare first: paste your Account ID and Workers AI token above.', code: 'cloudflare_not_connected' });
-    const fullPrompt = `Clean professional YouTube thumbnail background, wide 16:9 composition, bold simple subject, high contrast, vibrant colors, sharp focus, empty space on one side for big title text, no text, no words, no letters, no watermark, no logo. ${prompt}`;
+    // User scene FIRST and verbatim (models weight early tokens): subject,
+    // action, colors and setting must match exactly; style rules after.
+    // Title is added later by the frontend canvas, so the image itself
+    // must stay text-free with clear space where the title will sit.
+    const titleSpace = title
+      ? 'Keep the left third of the frame simple, darker and uncluttered as empty space for a big title that will be added later; place the main subject on the right side.'
+      : 'Balanced wide 16:9 composition with the main subject large and clear.';
+    const fullPrompt = `${prompt}. Follow this description exactly: same subject, same action and pose, same colors, same setting and background, nothing extra added and nothing important removed. Clean professional YouTube thumbnail, wide 16:9, one bold simple subject, high contrast, vibrant but accurate colors, sharp focus, clear readable shapes at small size. ${titleSpace} Absolutely no text, no words, no letters, no numbers, no captions, no watermark, no logo, no border.`;
     const call = (body) => fetch(`https://api.cloudflare.com/client/v4/accounts/${creds.accountId}/ai/run/${MODEL}`, {
       method: 'POST',
       headers: { Authorization: `Bearer ${creds.apiToken}`, 'Content-Type': 'application/json' },
       body: JSON.stringify(body), signal: AbortSignal.timeout(120000),
     });
-    let cf = await call({ prompt: fullPrompt, steps: 4, width: 1024, height: 576 });
+    let cf = await call({ prompt: fullPrompt, steps: 6, width: 1024, height: 576 });
     let body = await cf.json().catch(() => null);
     if (!cf.ok || !body?.result?.image) {
       // Some accounts/models reject size params — retry plain.
-      cf = await call({ prompt: fullPrompt, steps: 4 });
+      cf = await call({ prompt: fullPrompt, steps: 6 });
       body = await cf.json().catch(() => null);
     }
     if (!cf.ok || !body?.result?.image) {
@@ -107,7 +115,7 @@ router.post('/generate', auth, async (req, res) => {
       const quota = /quota|neuron|limit|exceeded/i.test(msg) || cf.status === 429;
       return res.status(quota ? 429 : 502).json({
         error: quota
-          ? 'Your free Cloudflare limit for today is finished (10,000 Neurons/day, about 173 thumbnails). It resets at 00:00 UTC.'
+          ? 'Your free Cloudflare limit for today is finished (10,000 Neurons/day, about 130 thumbnails). It resets at 00:00 UTC.'
           : 'Cloudflare could not generate that image. Check your token has Workers AI permission, then try again.',
       });
     }
