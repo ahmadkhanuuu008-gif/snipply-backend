@@ -31,6 +31,7 @@ app.use('/api/brand-kit', require('./routes/brandKit'));
 app.use('/api/auto-edit', require('./routes/autoEdit'));
 app.use('/api/social', require('./routes/social'));
 app.use('/api/thumbnails', require('./routes/thumbnails'));
+app.use('/api/reframe', require('./routes/reframe'));
 
 // Start the video processing worker (BullMQ consumer) in this process
 try {

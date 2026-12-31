@@ -12,6 +12,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     fonts-noto-color-emoji \
     python3 \
     python3-opencv \
+    libgles2 \
+    libegl1 \
+    libgl1 \
+    libglib2.0-0 \
     python3-pip \
     curl \
     ca-certificates \
