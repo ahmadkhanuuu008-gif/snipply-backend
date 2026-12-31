@@ -1,13 +1,13 @@
 // Co-founder analytics + Policies. Separate from the public site.
 // Ahmad (owner) sees full data. Co-founder viewer (ANALYTICS_VIEWER_EMAILS)
-// is view-only, masked emails, no admin rights anywhere. The only write
-// is signing the co-founder letter in Policies (own signature record).
+// is view-only, masked emails, no admin rights anywhere. Writes: signing
+// the co-founder letter (own record) and owner-only signed-letter delete.
 const express = require('express');
 const router = express.Router();
 const auth = require('../middleware/auth');
 const supabase = require('../config/supabase');
 
-const { roleFor, maskEmail } = require('../services/cofounderAccess');
+const { roleFor, canDeleteSignedLetter, maskEmail } = require('../services/cofounderAccess');
 
 // One bad/missing table must not blank the whole page.
 async function safe(promise, fallback) {
@@ -189,6 +189,24 @@ router.post('/policies/sign', express.json({ limit: '1mb' }), auth, async (req, 
   if (error) return res.status(500).json({ error: 'Could not save signed letter. Try again.' });
   const notify = await notifyAhmad(data);
   res.json({ ok: true, signed_letter: data, notify });
+});
+
+// Delete a signed letter: Ahmad (owner) ONLY. Viewer/co-founder and
+// everyone else are blocked server-side, even if they call the API
+// directly — hiding the button in the UI is not the protection.
+router.delete('/policies/signed/:id', auth, async (req, res) => {
+  if (!canDeleteSignedLetter(req.user?.email)) {
+    return res.status(403).json({ error: 'Only Ahmad can delete signed letters.' });
+  }
+  const id = String(req.params.id || '').trim();
+  if (!/^[A-Za-z0-9_-]{1,64}$/.test(id)) {
+    return res.status(400).json({ error: 'Invalid signed letter id.' });
+  }
+  const { data, error } = await supabase.from('cofounder_signed_letters')
+    .delete().eq('id', id).select('id').maybeSingle();
+  if (error) return res.status(500).json({ error: 'Could not delete signed letter. Try again.' });
+  if (!data) return res.status(404).json({ error: 'Signed letter not found.' });
+  res.json({ ok: true, deleted_id: data.id });
 });
 
 module.exports = router;

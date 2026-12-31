@@ -15,10 +15,16 @@ function roleFor(email, env = process.env) {
   return null;
 }
 
+// Deleting a signed co-founder letter is Ahmad-owner only. A viewer
+// (Faizan) can see/sign, never delete — not even his own letter.
+function canDeleteSignedLetter(email, env = process.env) {
+  return roleFor(email, env) === 'owner';
+}
+
 function maskEmail(email) {
   const [name, domain] = String(email || '').split('@');
   if (!domain) return 'user';
   return `${(name || 'u').slice(0, 2)}***@${domain}`;
 }
 
-module.exports = { OWNER_EMAILS, viewerEmails, roleFor, maskEmail };
+module.exports = { OWNER_EMAILS, viewerEmails, roleFor, canDeleteSignedLetter, maskEmail };
