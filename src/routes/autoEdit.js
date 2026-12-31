@@ -1,4 +1,4 @@
-// Auto Edit: exact Lime Pop template edit for uploaded talking videos.
+// Auto Edit: multi-agent edit for uploaded talking videos (48 caption styles).
 // Reuses existing draft upload flow (POST /api/videos/upload-url -> PUT file),
 // then POST /api/auto-edit/:videoId/process, poll status, download result.
 const router = require('express').Router();
@@ -41,8 +41,8 @@ function pickCustomize(v) {
     captionLanguage: CAPTION_LANGUAGES.includes(v.language) ? v.language : 'English',
   };
 }
-// 'lime-pop' (default template) or any of the 48 caption-studio styles.
-const pickStyle = (v) => { const t = v && resolveAnyBangerStyle(String(v)); return t ? t.name : 'lime-pop'; };
+// Any of the 48 caption-studio styles; old 'lime-pop' id falls back to Blueberry.
+const pickStyle = (v) => { const t = v && resolveAnyBangerStyle(String(v)); return t ? t.name : 'Blueberry'; };
 
 const MAX_DURATION = 180; // 3 min cap keeps free Railway render feasible
 let running = 0;
@@ -64,7 +64,7 @@ async function download(url, dest) {
   fs.writeFileSync(dest, Buffer.from(await resp.arrayBuffer()));
 }
 
-async function processAutoEdit(video, userId, exportSize, captionStyle = 'lime-pop', customize = {}) {
+async function processAutoEdit(video, userId, exportSize, captionStyle = 'Blueberry', customize = {}, motionGraphics = true) {
   const setStatus = (status, extra = {}) => supabase.from('videos').update({ status, ...extra }).eq('id', video.id);
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'snipply-autoedit-'));
   try {
@@ -100,12 +100,15 @@ async function processAutoEdit(video, userId, exportSize, captionStyle = 'lime-p
         exportSize, autoEditWords: previewWords, autoEditDuration: duration },
     });
     const outPath = path.join(tmpDir, 'auto-edit.mp4');
-    await renderAutoEdit({ inputPath, outputPath: outPath, words, duration, exportSize, tmpDir, captionStyle, customize });
+    const plan = await renderAutoEdit({ inputPath, outputPath: outPath, words, duration, exportSize, tmpDir, captionStyle, customize,
+      motionGraphics,
+      onAgents: (agents) => setStatus('adding_captions', { settings: { ...(video.settings || {}), workflow: 'auto-edit', autoEditStyle: captionStyle, exportSize, autoEditAgents: agents } }) });
+    console.log('[auto-edit] agents:', JSON.stringify(plan.agents));
     await setStatus('finishing');
     const fileKey = `clips/${userId}/${video.id}/auto-edit-${Date.now()}.mp4`;
     await uploadFile(fileKey, fs.createReadStream(outPath), 'video/mp4');
     const { error } = await supabase.from('clips').insert({
-      video_id: video.id, user_id: userId, title: captionStyle === 'lime-pop' ? 'Lime Pop Auto Edit' : `${captionStyle} Auto Edit`, download_url: '',
+      video_id: video.id, user_id: userId, title: `${captionStyle} Auto Edit`, download_url: '',
       file_key: fileKey, start_time: 0, end_time: duration, virality_score: 0,
       duration, model: 'auto-edit',
     });
@@ -125,6 +128,7 @@ router.post('/:videoId/process', auth, turnstile, usageLimit(3), async (req, res
     const exportSize = req.body && req.body.exportSize === '1080p' ? '1080p' : '720p';
     const captionStyle = pickStyle(req.body && req.body.style);
     const customize = pickCustomize(req.body && req.body.customize);
+    const motionGraphics = !(req.body && req.body.motionGraphics === false);
     const { data: video } = await supabase.from('videos').select('*')
       .eq('id', req.params.videoId).eq('user_id', req.user.id).single();
     if (!video || !video.file_key) return res.status(404).json({ error: 'Uploaded video not found' });
@@ -132,7 +136,7 @@ router.post('/:videoId/process', auth, turnstile, usageLimit(3), async (req, res
     if (active.includes(video.status)) return res.status(409).json({ error: 'This video is already being edited' });
     await supabase.from('videos').update({ status: 'queued',
       settings: { ...(video.settings || {}), workflow: 'auto-edit', autoEditStyle: captionStyle, exportSize } }).eq('id', video.id);
-    enqueue(() => processAutoEdit(video, req.user.id, exportSize, captionStyle, customize));
+    enqueue(() => processAutoEdit(video, req.user.id, exportSize, captionStyle, customize, motionGraphics));
     res.json({ message: 'Auto Edit started', videoId: video.id, queued: queue.length });
   } catch (err) { res.status(500).json({ error: err.message }); }
 });
@@ -154,6 +158,7 @@ router.get('/:videoId/status', auth, async (req, res) => {
     const { settings, ...rest } = video;
     res.json({ ...rest, progress: clipProgress(video.status), downloadUrl,
       words: settings?.autoEditWords || null,
+      agents: settings?.autoEditAgents || null,
       duration: settings?.autoEditDuration || null });
   } catch (err) { res.status(500).json({ error: err.message }); }
 });
