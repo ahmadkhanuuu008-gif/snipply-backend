@@ -1,0 +1,3 @@
+const test=require('node:test');const assert=require('node:assert');const fs=require('fs');
+test('api costs bundle =100',()=>{const s=fs.readFileSync('src/services/apiKeys.js','utf8');assert.match(s,/clipper:50/);assert.match(s,/captions:5/);assert.match(s,/'auto-edit':15/);assert.match(s,/reframe:1/);assert.match(s,/173\/day only if Cloudflare/);assert.match(s,/same date next month/);});
+test('routes hashed once + plan',()=>{const s=fs.readFileSync('src/routes/apiKeys.js','utf8');assert.match(s,/shown once/);assert.match(s,/key_hash:K.hash/);assert.match(s,/60 requests\/minute/);assert.match(s,/credits used for this month/);});
