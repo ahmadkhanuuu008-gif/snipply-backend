@@ -2,7 +2,7 @@ const { test } = require('node:test');
 const assert = require('node:assert');
 const fs = require('fs');
 const path = require('path');
-const { roleFor, canDeleteSignedLetter, maskEmail } = require('../src/services/cofounderAccess');
+const { roleFor, canDeleteSignedLetter, accessList, maskEmail } = require('../src/services/cofounderAccess');
 
 const env = { ANALYTICS_VIEWER_EMAILS: 'Friend@Example.com, other@example.com' };
 
@@ -48,4 +48,22 @@ test('analytics writes: sign own letter + owner-only signed-letter delete', () =
   assert.doesNotMatch(src, /router\.(put|patch)\(/);
   assert.equal((src.match(/\.insert\(/g) || []).length, 1);
   assert.match(src, /cofounder_signed_letters/);
+});
+
+test('access list: owners + Faizan viewer with roles, deduped', () => {
+  const list = accessList({ ANALYTICS_VIEWER_EMAILS: 'faizanmohmand572@gmail.com, snipplytools@gmail.com' });
+  assert.deepEqual(list, [
+    { email: 'snipplytools@gmail.com', role: 'owner' },
+    { email: 'quantumbytexyz@gmail.com', role: 'owner' },
+    { email: 'faizanmohmand572@gmail.com', role: 'viewer' },
+  ]);
+});
+
+test('access list sent to owner only; no endpoint changes access', () => {
+  const src = fs.readFileSync(path.join(__dirname, '../src/routes/adminAnalytics.js'), 'utf8');
+  assert.match(src, /const accessPeople = owner \? accessList\(\) : null;/);
+  assert.match(src, /\.\.\.\(owner \? \{ access: \{ count: accessPeople\.length, people: accessPeople \} \} : \{\}\)/);
+  // No route writes ANALYTICS_VIEWER_EMAILS / access — viewer cannot change it.
+  assert.doesNotMatch(src, /ANALYTICS_VIEWER_EMAILS\s*=/);
+  assert.equal((src.match(/router\.(post|put|patch|delete)\(/g) || []).length, 2); // sign + owner delete only
 });

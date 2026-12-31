@@ -21,10 +21,21 @@ function canDeleteSignedLetter(email, env = process.env) {
   return roleFor(email, env) === 'owner';
 }
 
+// Full access list — OWNER EYES ONLY. Callers must only include this in
+// a response when roleFor(email) === 'owner'; a viewer must never receive
+// who else has access, and there is no endpoint to change access.
+function accessList(env = process.env) {
+  const people = OWNER_EMAILS.map((email) => ({ email, role: 'owner' }));
+  for (const email of viewerEmails(env)) {
+    if (!people.some((x) => x.email === email)) people.push({ email, role: 'viewer' });
+  }
+  return people;
+}
+
 function maskEmail(email) {
   const [name, domain] = String(email || '').split('@');
   if (!domain) return 'user';
   return `${(name || 'u').slice(0, 2)}***@${domain}`;
 }
 
-module.exports = { OWNER_EMAILS, viewerEmails, roleFor, canDeleteSignedLetter, maskEmail };
+module.exports = { OWNER_EMAILS, viewerEmails, roleFor, canDeleteSignedLetter, accessList, maskEmail };

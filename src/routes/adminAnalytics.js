@@ -7,7 +7,7 @@ const router = express.Router();
 const auth = require('../middleware/auth');
 const supabase = require('../config/supabase');
 
-const { roleFor, canDeleteSignedLetter, maskEmail } = require('../services/cofounderAccess');
+const { roleFor, canDeleteSignedLetter, accessList, maskEmail } = require('../services/cofounderAccess');
 
 // One bad/missing table must not blank the whole page.
 async function safe(promise, fallback) {
@@ -102,9 +102,13 @@ router.get('/', auth, async (req, res) => {
   for (const r of requests.data) byStatus[r.status || 'under_review'] = (byStatus[r.status || 'under_review'] || 0) + 1;
 
   res.set('Cache-Control', 'no-store');
+  const accessPeople = owner ? accessList() : null;
   res.json({
     role,
     view_only: true,
+    // Ahmad owner only: who/how many have analytics access. The field is
+    // omitted entirely for a viewer (Faizan) — not just hidden in the UI.
+    ...(owner ? { access: { count: accessPeople.length, people: accessPeople } } : {}),
     generated_at: new Date(now).toISOString(),
     totals: {
       users: userCount ?? userRows.length,
