@@ -39,40 +39,86 @@ function cleanCut(words, duration) {
     removedSilence: +(duration - offset).toFixed(2), removedFillers, removedRepeats };
 }
 
-async function llmJson(prompt, timeoutMs = 9000) {
+// --- Agent pool: every agent works at the SAME time on its own lane. ---
+// NOT rotation: each role gets its own provider/key(s); independent agents
+// run in parallel (Promise.all in buildPlan) and their plans are merged,
+// then the QC agent validates. Add keys per agent via env lists, e.g.
+//   AUTOEDIT_HOOK_API_KEYS=groq:key1,gemini:key2
+//   AUTOEDIT_MOTION_PROVIDER=openrouter
+//   AUTOEDIT_MOTION_API_KEYS=key1,key2
+// Roles: HOOK, CUT, CAPTION, MOTION, QC. Entries may be "provider:key" or a
+// bare key (provider from AUTOEDIT_<ROLE>_PROVIDER, default groq). If a role
+// has several keys they all fire in parallel and the first good JSON wins.
+// No role keys -> fallback to the existing shared GROQ/GEMINI/OPENROUTER keys,
+// also raced in parallel. Key values are never logged or returned.
+const AGENT_ROLES = ['hook', 'cut', 'caption', 'motion', 'qc'];
+const PROVIDERS = ['groq', 'gemini', 'openrouter'];
+
+function parseKeyList(raw, defaultProvider) {
+  return String(raw || '').split(',').map((x) => x.trim()).filter(Boolean).map((entry) => {
+    const i = entry.indexOf(':');
+    if (i > 0 && PROVIDERS.includes(entry.slice(0, i).toLowerCase()))
+      return { provider: entry.slice(0, i).toLowerCase(), key: entry.slice(i + 1).trim() };
+    return { provider: PROVIDERS.includes(defaultProvider) ? defaultProvider : 'groq', key: entry };
+  }).filter((l) => l.key);
+}
+
+/** Lanes (provider+key) assigned to one agent role. */
+function resolveAgentLanes(role, env = process.env) {
+  const R = String(role || '').toUpperCase();
+  const own = parseKeyList(env[`AUTOEDIT_${R}_API_KEYS`] || env[`AUTOEDIT_${R}_API_KEY`],
+    String(env[`AUTOEDIT_${R}_PROVIDER`] || '').toLowerCase());
+  if (own.length) return { lanes: own, source: 'agent keys' };
+  const shared = [];
+  if (env.GROQ_API_KEY) shared.push({ provider: 'groq', key: env.GROQ_API_KEY });
+  if (env.GEMINI_API_KEY) shared.push({ provider: 'gemini', key: env.GEMINI_API_KEY });
+  if (env.OPENROUTER_API_KEY) shared.push({ provider: 'openrouter', key: env.OPENROUTER_API_KEY });
+  return { lanes: shared, source: 'shared keys' };
+}
+
+/** Health-safe summary: providers + key COUNTS only, never values. */
+function agentPoolSummary(env = process.env) {
+  const out = {};
+  for (const role of AGENT_ROLES) {
+    const { lanes, source } = resolveAgentLanes(role, env);
+    out[role] = { providers: [...new Set(lanes.map((l) => l.provider))], keys: lanes.length, source };
+  }
+  return out;
+}
+
+async function callProvider(provider, key, prompt, timeoutMs) {
   const parse = (txt) => { const m = String(txt || '').match(/\{[\s\S]*\}/); return m ? JSON.parse(m[0]) : null; };
-  // 1) Groq free
-  if (process.env.GROQ_API_KEY) {
-    try {
-      const Groq = require('groq-sdk');
-      const groq = new Groq({ apiKey: process.env.GROQ_API_KEY });
-      const r = await Promise.race([groq.chat.completions.create({ model: 'llama-3.1-8b-instant', temperature: 0,
-        response_format: { type: 'json_object' }, messages: [{ role: 'user', content: prompt }] }),
-        new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), timeoutMs))]);
-      const out = parse(r.choices[0].message.content); if (out) return { data: out, via: 'Groq' };
-    } catch {}
+  const race = (p) => Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), timeoutMs))]);
+  if (provider === 'groq') {
+    const Groq = require('groq-sdk');
+    const r = await race(new Groq({ apiKey: key }).chat.completions.create({ model: 'llama-3.1-8b-instant',
+      temperature: 0, response_format: { type: 'json_object' }, messages: [{ role: 'user', content: prompt }] }));
+    return parse(r.choices[0].message.content);
   }
-  // 2) Gemini free
-  if (process.env.GEMINI_API_KEY) {
-    try {
-      const { GoogleGenerativeAI } = require('@google/generative-ai');
-      const model = new GoogleGenerativeAI(process.env.GEMINI_API_KEY).getGenerativeModel({ model: 'gemini-1.5-flash' });
-      const r = await Promise.race([model.generateContent(prompt),
-        new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), timeoutMs))]);
-      const out = parse(r.response.text()); if (out) return { data: out, via: 'Gemini' };
-    } catch {}
+  if (provider === 'gemini') {
+    const { GoogleGenerativeAI } = require('@google/generative-ai');
+    const model = new GoogleGenerativeAI(key).getGenerativeModel({ model: 'gemini-1.5-flash' });
+    const r = await race(model.generateContent(prompt));
+    return parse(r.response.text());
   }
-  // 3) OpenRouter free models (same chain as clip selection)
-  if (process.env.OPENROUTER_API_KEY) {
-    const { openRouterChat } = require('./openrouter');
-    for (const model of ['deepseek/deepseek-chat:free', 'moonshotai/kimi-k2:free']) {
-      try {
-        const raw = await openRouterChat(process.env.OPENROUTER_API_KEY, model, [{ role: 'user', content: prompt }], timeoutMs);
-        const out = parse(raw); if (out) return { data: out, via: 'OpenRouter' };
-      } catch {}
-    }
+  const { openRouterChat } = require('./openrouter');
+  for (const model of ['deepseek/deepseek-chat:free', 'moonshotai/kimi-k2:free']) {
+    try { const out = parse(await openRouterChat(key, model, [{ role: 'user', content: prompt }], timeoutMs)); if (out) return out; } catch {}
   }
   return null;
+}
+
+/** One agent's LLM call: all of its assigned keys fire in parallel. */
+async function llmJson(prompt, { role = 'motion', timeoutMs = 9000, env = process.env, call = callProvider } = {}) {
+  const { lanes } = resolveAgentLanes(role, env);
+  if (!lanes.length) return null;
+  try {
+    return await Promise.any(lanes.map(async (lane) => {
+      const data = await call(lane.provider, lane.key, prompt, timeoutMs);
+      if (!data) throw new Error('no json');
+      return { data, via: lane.provider[0].toUpperCase() + lane.provider.slice(1), role };
+    }));
+  } catch { return null; }
 }
 
 const GRAPHIC_PRESETS = ['strike', 'text_behind', 'cursor', 'ring', 'tag', 'rec_frame', 'alert_cards'];
@@ -115,4 +161,4 @@ function validatePlan(plan, duration) {
   return fixes;
 }
 
-module.exports = { cleanCut, llmJson, validatePlan, GRAPHIC_PRESETS, CAMERAS, TRANSITIONS };
+module.exports = { cleanCut, llmJson, validatePlan, resolveAgentLanes, agentPoolSummary, AGENT_ROLES, GRAPHIC_PRESETS, CAMERAS, TRANSITIONS };

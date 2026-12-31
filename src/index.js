@@ -53,6 +53,8 @@ function healthPayload() {
       groq_api_key: groq ? 'set' : 'MISSING — video processing will fail',
       turnstile: turnstile ? 'enforced' : 'not configured — bot protection off',
       admin_secret: process.env.ADMIN_SECRET_KEY ? 'set' : 'MISSING — admin reset disabled',
+      // Auto Edit agent pool: providers + key counts per agent, never values.
+      autoedit_agents: require('./services/autoEditAgents').agentPoolSummary(),
     },
   };
 }

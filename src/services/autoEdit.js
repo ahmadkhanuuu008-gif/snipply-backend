@@ -88,23 +88,32 @@ async function buildPlan(words, duration) {
     { agent: 'Caption keyword agent', detail: `${phrases.length} phrases, 1 keyword each` },
     { agent: 'Motion/SFX agent', detail: `${plan.shots.length} camera shots, ${plan.graphics.length} graphics, ${plan.sfx.length} SFX` }];
   const transcript = phrases.map((p, i) => `${i} [${p.start.toFixed(1)}-${p.end.toFixed(1)}s] ${p.words.map((w) => w.word).join(' ')}`).join('\n');
-  const plannerPrompt = `You are a short-form video editor. Return ONLY JSON. Use only listed presets. Every effect must match what is said. One main idea at a time. Some sentences get captions and nothing else. text_behind and blinds_flash at most once. ring/rec_frame/alert_cards/strike/cursor only when words clearly match (strike=negative claim, cursor="you/your", ring=pain point, tag=inner thought with ring, rec_frame=recording/camera talk, alert_cards=problems/questions). Never invent words.
+  const base = `You are one agent in a short-form video edit team. Return ONLY JSON. Never invent words. Video ${D.toFixed(1)}s. Phrases:\n${transcript}`;
+  // Agent pool: Hook, Caption and Motion agents work AT THE SAME TIME, each
+  // on its own provider/key lane (see autoEditAgents resolveAgentLanes).
+  // Cut agent already ran deterministically; QC agent validates the merge.
+  if (phrases.length > 2) {
+    const [hookRes, captionRes, motionRes] = await Promise.all([
+      llmJson(`${base}\nHOOK AGENT: pick the single strongest hook/giant keyword word actually spoken and when it lands. Schema: {"giantWord":"word","giantStart":3.4}`, { role: 'hook' }),
+      llmJson(`${base}\nCAPTION AGENT: pick 1 keyword index per phrase, the word carrying the meaning. Schema: {"keywords":[keywordIndexPerPhrase]}`, { role: 'caption' }),
+      llmJson(`${base}\nMOTION/SFX AGENT: camera shots, graphics, transitions. Every effect must match what is said; one main idea at a time; some sentences get captions and nothing else; text_behind/blinds_flash at most once; strike=negative claim, cursor="you/your", ring=pain point, tag=inner thought with ring, rec_frame=recording/camera talk, alert_cards=problems/questions.
 Presets graphics: strike,text_behind,cursor,ring,tag,rec_frame,alert_cards. Camera: open_pullback(first only),punch,drift,push. Transitions: blur_hit,blinds_flash.
-Schema: {"keywords":[keywordIndexPerPhrase],"shots":[{"start":0,"end":2.3,"camera":"open_pullback"}],"graphics":[{"preset":"cursor","start":2.3,"end":3.4,"text":null}],"transitions":[{"type":"blur_hit","at":3.4}]}
-Video ${D.toFixed(1)}s. Phrases:\n${transcript}`;
-  try {
-    const res = phrases.length > 2 ? await llmJson(plannerPrompt) : null;
-    if (res && res.data) {
-      const d = res.data;
-      if (Array.isArray(d.keywords)) d.keywords.forEach((k, i) => { if (phrases[i] && Number.isInteger(k) && phrases[i].words[k]) phrases[i].keyword = k; });
+Schema: {"shots":[{"start":0,"end":2.3,"camera":"open_pullback"}],"graphics":[{"preset":"cursor","start":2.3,"end":3.4,"text":null}],"transitions":[{"type":"blur_hit","at":3.4}]}`, { role: 'motion' }),
+    ]);
+    const via = {};
+    if (hookRes?.data?.giantWord) { plan.giantWord = String(hookRes.data.giantWord).replace(/[.!?,]+$/, '').slice(0, 30);
+      if (Number.isFinite(hookRes.data.giantStart)) plan.giantStart = Math.min(D, Math.max(0, hookRes.data.giantStart));
+      via['Hook agent'] = hookRes.via; }
+    if (Array.isArray(captionRes?.data?.keywords)) { captionRes.data.keywords.forEach((k, i) => { if (phrases[i] && Number.isInteger(k) && phrases[i].words[k]) phrases[i].keyword = k; }); via['Caption keyword agent'] = captionRes.via; }
+    if (motionRes?.data) { const d = motionRes.data;
       if (Array.isArray(d.shots) && d.shots.length) plan.shots = d.shots;
       if (Array.isArray(d.graphics)) plan.graphics = d.graphics;
       if (Array.isArray(d.transitions)) plan.transitions = d.transitions;
-      const behind = plan.graphics.find((g) => g.preset === 'text_behind');
-      if (behind && !behind.text) behind.text = plan.giantWord;
-      plan.agents = plan.agents.map((a) => ({ ...a, detail: `${a.detail} (planned by ${res.via})` }));
-    }
-  } catch (e) { /* deterministic plan stands */ }
+      via['Motion/SFX agent'] = motionRes.via; }
+    const behind = plan.graphics.find((g) => g.preset === 'text_behind');
+    if (behind && !behind.text) behind.text = plan.giantWord;
+    plan.agents = plan.agents.map((a) => via[a.agent] ? { ...a, detail: `${a.detail} (planned by ${via[a.agent]}, parallel agent pool)` } : a);
+  }
   const fixes = validatePlan(plan, D);
   plan.agents.push({ agent: 'QC agent', detail: fixes.length ? `fixed: ${fixes.join('; ')}` : 'plan valid — no overlaps, timings inside clip' });
   return plan;
