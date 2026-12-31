@@ -7,6 +7,22 @@ const path = require('path');
 const { execFile } = require('child_process');
 const { promisify } = require('util');
 const execFileAsync = promisify(execFile);
+// Railway free tier is ~512MB RAM. Unbounded ffmpeg/x264 auto-threads
+// (seen live: threads=40, lookahead_threads=10) OOM-kills the cut pass.
+// Pin every encode to 1 thread, cap filter threads, and never surface the
+// raw ffmpeg log to users.
+const X264_LOW_MEM = 'threads=1:lookahead-threads=1:sliced-threads=0:rc-lookahead=10:ref=1';
+async function runFfmpegLowMem(args, label) {
+  try {
+    return await execFileAsync('ffmpeg', ['-nostdin', '-hide_banner', '-loglevel', 'error',
+      '-filter_threads', '1', '-filter_complex_threads', '1', ...args],
+      { timeout: 15 * 60 * 1000, maxBuffer: 4 * 1024 * 1024 });
+  } catch (err) {
+    const tail = String(err.stderr || err.message || '').trim().split('\n').slice(-3).join(' ');
+    console.error(`[auto-edit] ${label} failed signal=${err.signal || ''} code=${err.code ?? ''} ${tail.slice(0, 500)}`);
+    throw new Error(`Auto Edit render failed at ${label}. Please retry — if it keeps failing, try a shorter video or 480p export.`);
+  }
+}
 const SFX = require('./autoEditSfx');
 const { cleanCut, llmJson, validatePlan } = require('./autoEditAgents');
 
@@ -194,11 +210,27 @@ async function renderAutoEdit({ inputPath, outputPath, words, duration, exportSi
       parts.push(`[0:a]atrim=${seg.start}:${seg.end},asetpts=PTS-STARTPTS,afade=t=in:st=0:d=0.015,afade=t=out:st=${Math.max(0, seg.end - seg.start - 0.015).toFixed(3)}:d=0.015[a${i}]`);
       labels.push(`[v${i}][a${i}]`);
     });
-    parts.push(`${labels.join('')}concat=n=${cut.segments.length}:v=1:a=1[vout][aout]`);
-    await execFileAsync('ffmpeg', ['-i', inputPath, '-filter_complex', parts.join(';'),
-      '-map', '[vout]', '-map', '[aout]', '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '18',
-      '-c:a', 'aac', '-b:a', '160k', '-y', cutPath], { timeout: 10 * 60 * 1000, maxBuffer: 32 * 1024 * 1024 });
-    srcPath = cutPath; words = cut.words; duration = cut.newDuration;
+    // Downscale + 30fps in the cut pass: intermediate only, final pass
+    // re-encodes anyway. 60fps/crf18/full-size doubled memory for nothing.
+    parts.push(`${labels.join('')}concat=n=${cut.segments.length}:v=1:a=1[vc][aout]`);
+    parts.push(`[vc]fps=30,scale=${W}:${H}:force_original_aspect_ratio=increase,crop=${W}:${H},setsar=1[vout]`);
+    const cutArgs = (preset, crf) => ['-i', inputPath, '-filter_complex', parts.join(';'),
+      '-map', '[vout]', '-map', '[aout]', '-c:v', 'libx264', '-preset', preset, '-crf', String(crf),
+      '-x264-params', X264_LOW_MEM, '-threads', '1', '-pix_fmt', 'yuv420p',
+      '-c:a', 'aac', '-b:a', '128k', '-y', cutPath];
+    try {
+      await runFfmpegLowMem(cutArgs('superfast', 20), 'clean-cut');
+      srcPath = cutPath; words = cut.words; duration = cut.newDuration;
+    } catch {
+      try {
+        await runFfmpegLowMem(cutArgs('ultrafast', 23), 'clean-cut retry');
+        srcPath = cutPath; words = cut.words; duration = cut.newDuration;
+      } catch {
+        // Never fail the whole edit because silence-cutting ran out of
+        // memory: fall back to the original video/timings.
+        console.error('[auto-edit] clean-cut failed twice — rendering original without silence cuts');
+      }
+    }
   }
   const plan = await buildPlan(words, duration);
   if (!motionGraphics) { plan.graphics = []; plan.transitions = []; plan.sfx = [];
@@ -256,11 +288,16 @@ async function renderAutoEdit({ inputPath, outputPath, words, duration, exportSi
     mixLabels.push(`[s${i}]`);
   });
   aFilters.push(`${mixLabels.join('')}amix=inputs=${mixLabels.length}:duration=first:normalize=0,alimiter=limit=0.95[aout]`);
-  const args = [...inputs, '-filter_complex', [...vf, ...aFilters].join(';'),
+  const finalArgs = (preset, crf) => [...inputs, '-filter_complex', [...vf, ...aFilters].join(';'),
     '-map', '[vout]', '-map', '[aout]', '-t', String(duration),
-    '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '21', '-pix_fmt', 'yuv420p',
-    '-c:a', 'aac', '-b:a', '160k', '-movflags', '+faststart', '-threads', '2', '-y', outputPath];
-  await execFileAsync('ffmpeg', args, { timeout: 15 * 60 * 1000, maxBuffer: 32 * 1024 * 1024 });
+    '-c:v', 'libx264', '-preset', preset, '-crf', String(crf), '-pix_fmt', 'yuv420p',
+    '-x264-params', X264_LOW_MEM,
+    '-c:a', 'aac', '-b:a', '160k', '-movflags', '+faststart', '-threads', '1', '-y', outputPath];
+  try {
+    await runFfmpegLowMem(finalArgs('superfast', 21), 'final render');
+  } catch {
+    await runFfmpegLowMem(finalArgs('ultrafast', 23), 'final render retry');
+  }
   return plan;
 }
 
