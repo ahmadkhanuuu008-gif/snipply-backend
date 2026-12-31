@@ -23,8 +23,15 @@ function needsReset(lastReset, now = new Date()) {
   return d.getMonth() !== now.getMonth() || d.getFullYear() !== now.getFullYear();
 }
 
-function balanceOf(user) {
-  const limit = Math.max(user?.credits_limit > 0 ? user.credits_limit : 0, MONTHLY_CREDITS);
+function monthKey(now = new Date()) {
+  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+}
+
+function balanceOf(user, now = new Date()) {
+  // Referral bonus (+1000 per friend who joined) sits on top of the monthly
+  // allowance for that month only: 3600 + 1000 = 4600, added to remaining.
+  const bonus = user?.referral_bonus_month === monthKey(now) ? (user?.referral_bonus_credits || 0) : 0;
+  const limit = Math.max(user?.credits_limit > 0 ? user.credits_limit : 0, MONTHLY_CREDITS) + bonus;
   const used = needsReset(user?.last_reset) ? 0 : (user?.credits_used || 0);
   return { balance: Math.max(0, limit - used), used, limit };
 }
@@ -32,7 +39,7 @@ function balanceOf(user) {
 async function getCredits(userId) {
   const { data: user } = await supabase
     .from('users')
-    .select('credits_used, credits_limit, last_reset')
+    .select('credits_used, credits_limit, last_reset, referral_bonus_credits, referral_bonus_month')
     .eq('id', userId)
     .single();
   const { balance, used, limit } = balanceOf(user);
@@ -68,4 +75,4 @@ async function burnCredits(userId, cost) {
   }
 }
 
-module.exports = { MONTHLY_CREDITS, CREDIT_COSTS, costForWorkflow, needsReset, balanceOf, getCredits, burnCredits };
+module.exports = { MONTHLY_CREDITS, CREDIT_COSTS, costForWorkflow, needsReset, monthKey, balanceOf, getCredits, burnCredits };

@@ -13,7 +13,7 @@ function usageLimit(costOrReq, res, next) {
       const cost = fixedCost ?? costForWorkflow(req.body?.settings?.workflow);
       const { data: user, error } = await supabase
         .from('users')
-        .select('credits_used, credits_limit, clips_this_month, last_reset')
+        .select('credits_used, credits_limit, clips_this_month, last_reset, referral_bonus_credits, referral_bonus_month')
         .eq('id', req.user.id)
         .single();
       if (error || !user) {
