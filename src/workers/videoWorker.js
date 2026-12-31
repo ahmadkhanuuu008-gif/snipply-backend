@@ -10,6 +10,7 @@ const { transcribeAudio } = require('../services/whisper');
 const { findViralMoments, MOMENTS_MODEL: GEMINI_MODEL } = require('../services/gemini');
 const { findViralMomentsOpenRouter } = require('../services/openrouter');
 const { findViralMomentsGroq, GROQ_MODEL } = require('../services/groqMoments');
+const { findViralMomentsXkiro, xkiroKeys, XKIRO_MODEL } = require('../services/xkiro');
 const { buildAssFile, burnCaptions } = require('../services/captions');
 const { resolveAutoHook } = require('../services/autoHook');
 const { translateWhisperData } = require('../services/captionTranslate');
@@ -145,11 +146,14 @@ async function processVideoJob(data) {
     // Each step has a ~10s hard timeout so a slow/dead free model won't stall the job.
     await setStatus('finding_moments');
 
-    // Step 1: Gemini
+    // Step 1: Xkiro free models + Gemini race in parallel (first good wins);
+    // fallback chain below unchanged (OpenRouter -> Groq).
     try {
-      const res = await findViralMoments(transcript, duration, settings);
+      const racers = [findViralMoments(transcript, duration, settings).then((res) => ({ res, model: GEMINI_MODEL }))];
+      if (xkiroKeys().length) racers.push(findViralMomentsXkiro(transcript, duration, settings).then((res) => ({ res, model: XKIRO_MODEL() })));
+      const { res, model } = await Promise.any(racers);
       moments = res.clips;
-      usedModel = GEMINI_MODEL;
+      usedModel = model;
       console.log(`[worker] ${usedModel} moments: ${moments.length}`);
     } catch (err1) {
       console.log(`[worker] ${GEMINI_MODEL} failed: ${err1.message.slice(0, 140)}`);

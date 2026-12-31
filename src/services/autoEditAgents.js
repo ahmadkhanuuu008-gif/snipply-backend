@@ -1,6 +1,6 @@
 // Auto Edit multi-agent planner. The AI only decides (JSON); fixed FFmpeg/ASS
 // presets draw. Agents: Hook, Cut/silence, Caption keyword, Motion/SFX, QC.
-// Free LLM chain Groq -> Gemini -> OpenRouter free; every agent has a
+// Free LLM pool Groq + Gemini + OpenRouter + Xkiro free models, in parallel; every agent has a
 // deterministic rules fallback so a dead provider never breaks the edit ($0).
 const FILLERS = new Set(['um', 'uh', 'erm', 'hmm', 'uhm', 'mm', 'mhm']);
 const cleanWord = (w) => String(w || '').toLowerCase().replace(/[^a-z0-9']/g, '');
@@ -52,7 +52,7 @@ function cleanCut(words, duration) {
 // No role keys -> fallback to the existing shared GROQ/GEMINI/OPENROUTER keys,
 // also raced in parallel. Key values are never logged or returned.
 const AGENT_ROLES = ['hook', 'cut', 'caption', 'motion', 'qc'];
-const PROVIDERS = ['groq', 'gemini', 'openrouter'];
+const PROVIDERS = ['groq', 'gemini', 'openrouter', 'xkiro'];
 
 function parseKeyList(raw, defaultProvider) {
   return String(raw || '').split(',').map((x) => x.trim()).filter(Boolean).map((entry) => {
@@ -73,6 +73,7 @@ function resolveAgentLanes(role, env = process.env) {
   if (env.GROQ_API_KEY) shared.push({ provider: 'groq', key: env.GROQ_API_KEY });
   if (env.GEMINI_API_KEY) shared.push({ provider: 'gemini', key: env.GEMINI_API_KEY });
   if (env.OPENROUTER_API_KEY) shared.push({ provider: 'openrouter', key: env.OPENROUTER_API_KEY });
+  for (const key of require('./xkiro').xkiroKeys(env)) shared.push({ provider: 'xkiro', key });
   return { lanes: shared, source: 'shared keys' };
 }
 
@@ -100,6 +101,10 @@ async function callProvider(provider, key, prompt, timeoutMs) {
     const model = new GoogleGenerativeAI(key).getGenerativeModel({ model: 'gemini-1.5-flash' });
     const r = await race(model.generateContent(prompt));
     return parse(r.response.text());
+  }
+  if (provider === 'xkiro') {
+    const { xkiroChat, XKIRO_MODEL } = require('./xkiro');
+    return parse(await xkiroChat(key, XKIRO_MODEL(), [{ role: 'user', content: prompt }], timeoutMs));
   }
   const { openRouterChat } = require('./openrouter');
   for (const model of ['deepseek/deepseek-chat:free', 'moonshotai/kimi-k2:free']) {
