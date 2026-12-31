@@ -13,6 +13,8 @@ const { getSignedUrl, uploadFile, downloadVideoFile } = require('../services/sto
 const { extractAudioWav, getVideoDuration } = require('../services/ffmpeg');
 const { transcribeAudio } = require('../services/whisper');
 const { renderAutoEdit } = require('../services/autoEdit');
+const { wordsFromSegments } = require('../services/captions');
+const { enrichClipMetadata } = require('../services/clipMetadata');
 const { resolveAnyBangerStyle } = require('../services/captionBanger');
 const { translateWhisperData, CAPTION_LANGUAGES } = require('../services/captionTranslate');
 // Sanitize caption customize overrides (null/absent = exact style).
@@ -77,8 +79,9 @@ async function processAutoEdit(video, userId, exportSize, captionStyle = 'Bluebe
     await setStatus('transcribing');
     const wav = path.join(tmpDir, 'audio.wav');
     await extractAudioWav(inputPath, wav);
-    const transcription = await transcribeAudio(wav);
+    const transcription = await transcribeAudio(wav, { language: video.settings?.spokenLanguage });
     let words = (transcription.words || []).filter((w) => w.word && w.word.trim());
+    if (!words.length && transcription.segments?.length) words = wordsFromSegments(transcription.segments);
     if (!words.length) throw new Error('No speech found. Auto Edit needs a talking video with clear voice.');
     // Caption language (incl. Hinglish Roman Hindi/Urdu): translated words
     // drive BOTH the live preview and the burned render.
@@ -107,14 +110,30 @@ async function processAutoEdit(video, userId, exportSize, captionStyle = 'Bluebe
     await setStatus('finishing');
     const fileKey = `clips/${userId}/${video.id}/auto-edit-${Date.now()}.mp4`;
     await uploadFile(fileKey, fs.createReadStream(outPath), 'video/mp4');
-    const { error } = await supabase.from('clips').insert({
-      video_id: video.id, user_id: userId, title: `${captionStyle} Auto Edit`, download_url: '',
-      file_key: fileKey, start_time: 0, end_time: duration, virality_score: 0,
+    // Sensible per-clip metadata (deterministic + one enrichment call,
+    // never fails the edit; neutral score, not a fake precise number).
+    const transcriptText = words.map((w) => w.word).join(' ');
+    const [meta] = await enrichClipMetadata(
+      [{ title: `${captionStyle} Auto Edit`, reason: transcriptText.slice(0, 200) }],
+      [transcriptText],
+    );
+    const clipRow = {
+      video_id: video.id, user_id: userId, title: meta.title, download_url: '',
+      file_key: fileKey, start_time: 0, end_time: duration, virality_score: meta.score,
       duration, model: 'auto-edit',
-    });
-    if (error) throw new Error(error.message);
+    };
+    let insertResult = await supabase.from('clips')
+      .insert({ ...clipRow, description: meta.description, hashtags: meta.hashtags, tags: meta.tags })
+      .select().single();
+    if (insertResult.error && /description|hashtags|tags|schema cache|column/i.test(insertResult.error.message || '')) {
+      insertResult = await supabase.from('clips').insert(clipRow).select().single();
+    }
+    if (insertResult.error) throw new Error(insertResult.error.message);
+    const clipId = insertResult.data?.id;
     await require('../services/credits').burnCredits(userId, require('../services/credits').CREDIT_COSTS.autoEdit);
-    await setStatus('completed', { clips_count: 1, error: null });
+    await setStatus('completed', { clips_count: 1, error: null,
+      settings: { ...(video.settings || {}), workflow: 'auto-edit', autoEditStyle: captionStyle, exportSize,
+        clipMetadata: { ...(video.settings?.clipMetadata || {}), ...(clipId ? { [clipId]: meta } : {}), 0: meta } } });
   } catch (err) {
     await setStatus('failed', { error: err.message });
     throw err;
@@ -125,7 +144,8 @@ async function processAutoEdit(video, userId, exportSize, captionStyle = 'Bluebe
 
 router.post('/:videoId/process', auth, turnstile, usageLimit(3), async (req, res) => {
   try {
-    const exportSize = req.body && req.body.exportSize === '1080p' ? '1080p' : '720p';
+    const exportRaw = String(req.body?.exportSize || '720').toLowerCase().replace(/p$/, '');
+    const exportSize = ['1080', '720', '480', '360'].includes(exportRaw) ? `${exportRaw}p` : '720p';
     const captionStyle = pickStyle(req.body && req.body.style);
     const customize = pickCustomize(req.body && req.body.customize);
     const motionGraphics = !(req.body && req.body.motionGraphics === false);

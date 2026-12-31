@@ -11,7 +11,10 @@ const { findViralMoments, MOMENTS_MODEL: GEMINI_MODEL } = require('../services/g
 const { findViralMomentsOpenRouter } = require('../services/openrouter');
 const { findViralMomentsGroq, GROQ_MODEL } = require('../services/groqMoments');
 const { findViralMomentsXkiro, xkiroKeys, XKIRO_MODEL } = require('../services/xkiro');
-const { buildAssFile, burnCaptions } = require('../services/captions');
+const { buildAssFile, burnCaptions, wordsFromSegments } = require('../services/captions');
+const { enforceClipConstraints, evenlySpacedClips, feasibleClipCount, snapToSpeech } = require('../services/clipSelection');
+const { enrichClipMetadata, fallbackMetadata } = require('../services/clipMetadata');
+const { validateSettings } = require('../services/settingsSchema');
 const { resolveAutoHook } = require('../services/autoHook');
 const { translateWhisperData } = require('../services/captionTranslate');
 const https = require('https');
@@ -36,6 +39,7 @@ function friendlyError(err) {
   const msg = (err && err.message) || String(err);
   if (/FFmpeg failed/i.test(msg)) return 'Video processing failed. The file may be corrupted or use an unsupported format. Please try a different video.';
   if (/No clips from Groq moments|No clips from Gemini/i.test(msg)) return 'Could not find any good moments in this video. Try a longer video or adjust your content focus.';
+  if (/Captions are on but|Could not burn captions|no caption events/i.test(msg)) return msg.slice(0, 500);
   if (/Transcription failed|whisper/i.test(msg)) return 'Could not transcribe the audio. The video may have no speech or unsupported audio.';
   if (/Download failed|downloadYouTube/i.test(msg)) return 'Could not download the video. Please check the link and try again.';
   if (/Music download|music/i.test(msg) && /fail|error/i.test(msg)) return 'Could not download the music file. Please check the link.';
@@ -67,12 +71,22 @@ async function processVideoJob(data) {
       settings = data.settings || {};
     }
 
+    // Validate/normalize in the worker too (jobs may carry legacy settings).
+    // Unknown saved keys (autoEditWords, clipMetadata, sourceClipId...) are
+    // preserved underneath; validated values win for known keys.
+    const validatedSettings = validateSettings(settings);
+    settings = validatedSettings.ok
+      ? { ...settings, ...validatedSettings.settings }
+      : { ...validateSettings({}).settings, ...settings };
+    if (!validatedSettings.ok) console.log(`[worker] settings normalized with defaults: ${validatedSettings.errors.join('; ')}`);
+
     const aspectRatio = settings.aspectRatio || '9:16';
-    const exportSize = settings.exportSize && settings.exportSize !== 'auto' ? settings.exportSize : 'auto';
+    const exportSize = settings.exportSize || '1080';
     const captionOnly = settings.workflow === 'captions';
     const captionsEnabled = captionOnly || settings.captionsEnabled !== false;
     const clipCountLimit = /^\d+$/.test(String(settings.clipCount || '')) ? Number(settings.clipCount) : 5;
-    const fallbackLength = LENGTH_SECONDS[String(settings.clipLength || '')] || 45;
+    const fallbackLength = LENGTH_SECONDS[String(settings.clipLength || '')]
+      || (/^\d+$/.test(String(settings.clipLength || '')) ? Number(settings.clipLength) : 45);
 
     const setStatus = async (status) => {
       try {
@@ -120,26 +134,38 @@ async function processVideoJob(data) {
     }
     console.log(`[worker] duration=${duration.toFixed(1)}s`);
 
-    // 4. Extract audio + transcribe
+    // 4. Extract audio + transcribe. Captions ON means a real transcript is
+    // required: failing here is honest, shipping uncaptioned is not.
     await setStatus('transcribing');
     let transcription = null;
     let transcript = '';
     try {
       const audioPath = path.join(tmpDir, 'audio.wav');
       await extractAudioWav(videoPath, audioPath);
-      transcription = await transcribeAudio(audioPath);
-      transcript = transcription?.text || '';
-      console.log(`[worker] transcript len=${transcript.length}`);
+      transcription = await transcribeAudio(audioPath, { language: settings.spokenLanguage });
+      // Segment -> word fallback when Whisper returns no word timestamps.
+      if ((!transcription.words || !transcription.words.length) && transcription.segments?.length) {
+        transcription.words = wordsFromSegments(transcription.segments);
+      }
+      transcript = transcription?.text
+        || (transcription?.segments || []).map((seg) => seg.text || '').join(' ').trim()
+        || (transcription?.words || []).map((w) => w.word).join(' ');
+      console.log(`[worker] transcript len=${transcript.length} words=${(transcription?.words || []).length}`);
     } catch (err) {
-      if (captionOnly) throw new Error('Transcription failed. Please retry with a video containing speech.');
-      console.log(`[worker] transcription failed (will proceed without captions): ${err.message}`);
+      if (captionsEnabled) {
+        throw new Error(`Captions are on but transcription failed (${err.message}). Retry, or turn captions off to clip without them.`);
+      }
+      console.log(`[worker] transcription failed (captions off, proceeding): ${err.message}`);
+    }
+    if (captionsEnabled && !transcript.trim() && !(transcription?.words || []).length) {
+      throw new Error('Captions are on but no speech was detected in this video. Retry with a talking video, or turn captions off.');
     }
 
     let moments = [];
     let usedModel = 'none';
     if (captionOnly) {
       if (!transcript.trim()) throw new Error('No speech was detected in this video.');
-      moments = [{ start: 0, end: duration, title: 'Captioned video' }];
+      moments = [{ start: 0, end: duration, title: settings.projectName || 'Captioned video' }];
       usedModel = 'captions';
     } else {
     // 5. Find viral moments: Gemini → DeepSeek (OpenRouter) → Kimi (OpenRouter) → Groq
@@ -195,7 +221,6 @@ async function processVideoJob(data) {
             moments = evenlySpacedClips(duration, fallbackLength, clipCountLimit).map((c, i) => ({
               ...c,
               title: `Highlight ${i + 1}`,
-              score: 70,
             }));
             usedModel = 'evenly-spaced-fallback';
           }
@@ -203,41 +228,47 @@ async function processVideoJob(data) {
       }
     }
 
-    // Normalize: clamp, sort, de-overlap, enforce chosen clip count + length
-    moments = moments
-      .map((m) => ({
-        ...m,
-        start: Math.max(0, Number(m.start) || 0),
-        end: Math.min(duration, Number(m.end) || duration),
-      }))
-      .filter((m) => m.end - m.start >= 5)
-      .sort((a, b) => a.start - b.start);
-    const deduped = [];
-    for (const m of moments) {
-      const last = deduped[deduped.length - 1];
-      if (last && m.start < last.end) continue; // overlapping → skip
-      deduped.push(m);
+    // Re-check overlap/bounds AFTER exact count+length enforcement:
+    // highest score wins, count capped at what fits without overlap
+    // (5 x 45s from 60s => 1 clip). Never fabricate overlapping clips.
+    const exactLength = settings.clipLengthMode === 'exact' && settings.clipLength !== 'auto' ? fallbackLength : null;
+    if (exactLength && exactLength > duration) {
+      throw new Error(`This video (${Math.round(duration)}s) is shorter than the chosen ${exactLength}s clip length. Choose a shorter clip length.`);
     }
-    moments = deduped;
-    // Enforce exact clip length if chosen (not auto)
-    if (settings.clipLength && settings.clipLength !== 'auto') {
-      const L = LENGTH_SECONDS[String(settings.clipLength)] || fallbackLength;
-      moments = moments
-        .map((m) => ({ ...m, end: Math.min(duration, m.start + L) }))
-        .filter((m) => m.end - m.start >= 5);
-    }
-    // Enforce exact clip count if chosen (not auto)
+    if (!exactLength) moments = snapToSpeech(moments, transcription?.segments || [], duration);
+    moments = enforceClipConstraints(moments, duration, settings);
+    // Exact count requested but AI found fewer: top up ONLY from unused
+    // gaps that fit a full clip without overlapping an AI-chosen moment.
     if (/^\d+$/.test(String(settings.clipCount || ''))) {
-      const target = Number(settings.clipCount);
-      if (moments.length > target) moments = moments.slice(0, target);
-      else if (moments.length < target) {
-        // Strict count: fall back to evenly spaced clips to reach the target
-        moments = evenlySpacedClips(duration, fallbackLength, target);
+      const target = Math.min(Number(settings.clipCount), feasibleClipCount(duration, settings));
+      const topUpLength = exactLength || Math.min(20 + moments.length * 4, duration); // variable, gap-fitted below
+      let guard = 0;
+      while (moments.length < target && guard++ < 20) {
+        const sorted = [...moments].sort((a, b) => a.start - b.start);
+        let placed = null;
+        let cursor = 0;
+        for (const m of [...sorted, { start: duration, end: duration }]) {
+          const gapLen = Math.min(m.start - cursor, exactLength || topUpLength + 8); if (m.start - cursor >= (exactLength || 15)) { placed = { start: cursor, end: cursor + gapLen }; break; }
+          cursor = Math.max(cursor, m.end);
+        }
+        if (!placed) break;
+        moments.push({ ...placed, title: `Highlight ${moments.length + 1}` });
+        moments = enforceClipConstraints(moments, duration, settings);
       }
     }
     if (moments.length === 0) {
-      moments = [{ start: 0, end: Math.min(duration, fallbackLength), title: 'Highlight 1', score: 70 }];
+      moments = [{ start: 0, end: Math.min(duration, fallbackLength), title: 'Highlight 1' }];
     }
+    }
+    // Per-clip metadata: one metadata-agent enrichment call for the batch,
+    // deterministic fallback underneath — metadata never fails a clip.
+    {
+      const snippets = moments.map((m) => (transcription?.words || [])
+        .filter((w) => w.end > m.start && w.start < m.end).map((w) => w.word).join(' ')
+        || transcript.slice(0, 400));
+      moments = captionOnly
+        ? moments.map((m, i) => ({ ...m, ...fallbackMetadata(m, snippets[i]) }))
+        : await enrichClipMetadata(moments, snippets);
     }
     console.log(`[worker] final moments: ${moments.length} (ratio=${aspectRatio}, size=${exportSize}, captions=${captionsEnabled})`);
 
@@ -249,7 +280,7 @@ async function processVideoJob(data) {
       const rawPath = path.join(tmpDir, `raw-${i}.mp4`);
 
       if (!fs.existsSync(videoPath)) throw new Error('Input video file missing before clip cutting');
-      await makeClip(videoPath, moment.start, moment.end, rawPath, aspectRatio, exportSize);
+      await makeClip(videoPath, moment.start, moment.end, rawPath, aspectRatio, exportSize, { intermediate: captionsEnabled });
       rawClips.push(rawPath);
       console.log(`[worker] clip ${i + 1}/${moments.length} cut`);
     }
@@ -298,6 +329,7 @@ async function processVideoJob(data) {
     }
 
     const createdClips = [];
+    const clipMetadataById = {};
     // Reclaim heap high-water from earlier stages before the memory-heaviest
     // part (per-clip final render) — container limit is 512MB total.
     if (global.gc) { try { global.gc(); } catch {} }
@@ -308,26 +340,26 @@ async function processVideoJob(data) {
       const finalPath = path.join(tmpDir, `final-${i}.mp4`);
 
       let captioned = false;
-      if (captionsEnabled && transcription) {
-        try {
-          const clipTranscript = (transcription.words || [])
-            .filter((w) => w.end > moment.start && w.start < moment.end)
-            .map((w) => w.word).join(' ');
-          const autoHook = settings.autoHookEnabled
-            ? await resolveAutoHook(settings, clipTranscript).catch(() => null) : null;
-          if (buildAssFile(assPath, captionData, moment.start, moment.end, { ...captionStyle, autoHook })) {
-            await burnCaptions(rawPath, assPath, finalPath);
-            captioned = fs.existsSync(finalPath) && fs.statSync(finalPath).size > 10000;
-            if (!captioned) console.log(`[worker] captions: burn produced no output for clip ${i + 1}`);
-          } else {
-            console.log(`[worker] captions: no ASS events for clip ${i + 1} (start=${moment.start.toFixed(1)}s end=${moment.end.toFixed(1)}s words=${(captionData.words || []).length} segments=${(captionData.segments || []).length})`);
-          }
-        } catch (err) {
-          if (captionOnly) throw new Error('Could not render captions. Please retry.');
-          console.log(`[worker] captions failed for clip ${i}: ${(err.message || '').replace(/\s*\n\s*/g, ' | ')}`);
+      if (captionsEnabled) {
+        // Captions explicitly ON: no ASS events or a failed burn fails the
+        // job with a clear error instead of silently shipping uncaptioned.
+        // (Captions explicitly OFF skips this whole block and is fine.)
+        const clipTranscript = (transcription?.words || [])
+          .filter((w) => w.end > moment.start && w.start < moment.end)
+          .map((w) => w.word).join(' ');
+        const autoHook = settings.autoHookEnabled
+          ? await resolveAutoHook(settings, clipTranscript).catch(() => null) : null;
+        if (!buildAssFile(assPath, captionData, moment.start, moment.end, { ...captionStyle, autoHook })) {
+          throw new Error(`Captions are on but no caption events were found for clip ${i + 1} (${moment.start.toFixed(1)}s-${moment.end.toFixed(1)}s). The moment may have no speech — retry, or turn captions off.`);
         }
+        try {
+          await burnCaptions(rawPath, assPath, finalPath);
+        } catch (err) {
+          throw new Error(`Could not burn captions for clip ${i + 1}: ${String(err.message || err).slice(0, 300)}`);
+        }
+        captioned = fs.existsSync(finalPath) && fs.statSync(finalPath).size > 10000;
+        if (!captioned) throw new Error(`Could not burn captions for clip ${i + 1}: render produced no output. Please retry.`);
       }
-      if (captionOnly && !captioned) throw new Error('Could not render captions. Please retry.');
       if (!captioned) fs.renameSync(rawPath, finalPath);
       const decorated = path.join(tmpDir, `decorated-${i}.mp4`);
       if (await renderExtras(finalPath, decorated, settings, moment.end - moment.start, tmpDir, musicPath)) {
@@ -341,23 +373,31 @@ async function processVideoJob(data) {
       const clipFileName = `clips/${userId}/${videoId}/clip-${i + 1}-${Date.now()}.mp4`;
       await uploadFile(clipFileName, fs.createReadStream(finalPath), 'video/mp4');
 
-      const { data: clip, error: clipErr } = await supabase
-        .from('clips')
-        .insert({
-          video_id: videoId,
-          user_id: userId,
-          download_url: '',
-          file_key: clipFileName,
-          title: moment.title || `Clip ${i + 1}`,
-          start_time: Math.round((moment.start || 0) * 10) / 10,
-          end_time: Math.round((moment.end || (moment.start + fallbackLength)) * 10) / 10,
-          virality_score: Math.round(Number(moment.score) || 70),
-          duration: Math.round((moment.end - moment.start) * 10) / 10,
-          model: usedModel,
-        })
-        .select()
-        .single();
+      const clipRow = {
+        video_id: videoId,
+        user_id: userId,
+        download_url: '',
+        file_key: clipFileName,
+        title: moment.title || `Clip ${i + 1}`,
+        start_time: Math.round((moment.start || 0) * 10) / 10,
+        end_time: Math.round((moment.end || (moment.start + fallbackLength)) * 10) / 10,
+        virality_score: Math.round(Number(moment.score) > 0 ? Number(moment.score) : require('../services/clipMetadata').signalScore(moment, moment.transcriptSnippet || '')),
+        duration: Math.round((moment.end - moment.start) * 10) / 10,
+        model: usedModel,
+      };
+      const meta = fallbackMetadata(moment);
+      // Prefer real metadata columns; if the migration has not run yet the
+      // insert retries without them and settings.clipMetadata carries it.
+      let insertResult = await supabase.from('clips')
+        .insert({ ...clipRow, description: meta.description, hashtags: meta.hashtags, tags: meta.tags })
+        .select().single();
+      if (insertResult.error && /description|hashtags|tags|schema cache|column/i.test(insertResult.error.message || '')) {
+        insertResult = await supabase.from('clips').insert(clipRow).select().single();
+      }
+      const { data: clip, error: clipErr } = insertResult;
       if (clipErr) throw new Error(`Clip DB insert failed: ${clipErr.message}`);
+      clipMetadataById[clip.id] = meta;
+      clipMetadataById[String(i)] = meta;
       createdClips.push(clip);
     }
 
@@ -365,15 +405,27 @@ async function processVideoJob(data) {
     const { burnCredits, costForWorkflow } = require('../services/credits');
     await burnCredits(userId, costForWorkflow(settings.workflow));
 
-    // 8. Delete original upload from storage (uploaded files only)
-    if (!data.youtubeUrl && fileKey) {
+    // 8. Delete original upload from storage (uploaded files only) — never
+    // a reused library clip source (sourceClipId / clips/ file_key).
+    const reusesLibraryClip = Boolean(settings.sourceClipId)
+      || (typeof fileKey === 'string' && fileKey.startsWith('clips/'));
+    if (!data.youtubeUrl && fileKey && !reusesLibraryClip) {
       try { await deleteFile(fileKey); } catch {}
     }
 
-    // 9. Mark done
+    // 9. Mark done, persisting per-clip metadata in settings.clipMetadata
+    // (live-compatible storage; clips APIs merge it under any columns).
+    let currentSettings = settings;
+    try {
+      const { data: rowNow } = await supabase.from('videos').select('settings').eq('id', videoId).single();
+      if (rowNow?.settings) currentSettings = rowNow.settings;
+    } catch {}
     await supabase
       .from('videos')
-      .update({ status: 'completed', clips_count: createdClips.length, error: null })
+      .update({
+        status: 'completed', clips_count: createdClips.length, error: null,
+        settings: { ...currentSettings, clipMetadata: { ...(currentSettings.clipMetadata || {}), ...clipMetadataById } },
+      })
       .eq('id', videoId);
 
     console.log(`[worker] job ${videoId} done — ${createdClips.length} clips`);
@@ -426,20 +478,4 @@ function downloadFile(url, dest) {
   });
 }
 
-// Evenly spaced fallback clips
-function evenlySpacedClips(duration, length = 45, max = 5) {
-  if (duration <= 60) return [{ start: 0, end: Math.min(duration, length) }];
-  const usable = Math.max(0, duration - length);
-  const step = Math.max(length * 0.5, usable / max);
-  const clips = [];
-  for (let start = 0; start < usable; start += step) {
-    clips.push({
-      start: Math.round(start * 10) / 10,
-      end: Math.min(Math.round((start + length) * 10) / 10, Math.round(duration * 10) / 10),
-    });
-    if (clips.length >= max) break;
-  }
-  return clips;
-}
-
-module.exports = { worker, processVideoJob, ACTIVE_STATUSES };
+module.exports = { worker, processVideoJob, ACTIVE_STATUSES, evenlySpacedClips };

@@ -141,7 +141,8 @@ function validateSettings(input) {
   if (s.aspectRatio !== undefined && s.aspectRatio !== null && s.aspectRatio !== '' && !ASPECT_RATIOS.includes(String(s.aspectRatio))) {
     errors.push(`aspectRatio must be one of: ${ASPECT_RATIOS.join(', ')}`);
   }
-  const exportSize = enumOf(String(s.exportSize ?? '').replace(/p$/i, ''), EXPORT_SIZES, '1080');
+  const exportSizeRaw = String(s.exportSize ?? '').trim().toLowerCase().replace(/p$/i, '');
+  const exportSize = exportSizeRaw === 'auto' ? 'auto' : enumOf(exportSizeRaw, EXPORT_SIZES, '1080');
   if (s.exportSize !== undefined && s.exportSize !== null && s.exportSize !== '' &&
       !EXPORT_SIZES.includes(String(s.exportSize).replace(/p$/i, '')) &&
       String(s.exportSize) !== 'auto') {
@@ -150,14 +151,21 @@ function validateSettings(input) {
   const followFace = asBool(s.followFace, true);
 
   // ── Selection ─────────────────────────────────────────────────────────────
-  const clipLength = enumOf(String(s.clipLength ?? ''), CLIP_LENGTHS, 'auto');
-  if (s.clipLength !== undefined && s.clipLength !== null && s.clipLength !== '' && !CLIP_LENGTHS.includes(String(s.clipLength))) {
-    errors.push(`clipLength must be one of: ${CLIP_LENGTHS.join(', ')}`);
-  }
-  const clipCount = enumOf(String(s.clipCount ?? ''), CLIP_COUNTS, 'auto');
-  if (s.clipCount !== undefined && s.clipCount !== null && s.clipCount !== '' && !CLIP_COUNTS.includes(String(s.clipCount))) {
-    errors.push(`clipCount must be one of: ${CLIP_COUNTS.join(', ')}`);
-  }
+  // Standard lengths keep target ranges; any other numeric length (10-180s,
+  // e.g. 45) is an exact length honored by selection + worker.
+  const clipLengthRaw = String(s.clipLength ?? '').trim().replace(/s$/i, '');
+  const clipLengthOk = !clipLengthRaw || CLIP_LENGTHS.includes(clipLengthRaw)
+    || (/^\d+$/.test(clipLengthRaw) && Number(clipLengthRaw) >= 10 && Number(clipLengthRaw) <= 180);
+  const clipLength = clipLengthOk && clipLengthRaw ? clipLengthRaw : 'auto';
+  if (!clipLengthOk) errors.push(`clipLength must be one of: ${CLIP_LENGTHS.join(', ')} or an exact length in seconds (10-180)`);
+  const clipLengthMode = s.clipLengthMode === 'exact' ? 'exact' : 'auto';
+  const lengthRange = s.lengthRange && Number.isFinite(Number(s.lengthRange.min)) && Number.isFinite(Number(s.lengthRange.max))
+    ? { min: Math.max(5, Math.min(180, Number(s.lengthRange.min))), max: Math.max(5, Math.min(300, Number(s.lengthRange.max))) } : null;
+  const clipCountRaw = String(s.clipCount ?? '').trim();
+  const clipCountOk = !clipCountRaw || clipCountRaw === 'auto'
+    || (/^\d+$/.test(clipCountRaw) && Number(clipCountRaw) >= 1 && Number(clipCountRaw) <= 10);
+  const clipCount = clipCountOk && clipCountRaw ? clipCountRaw : 'auto';
+  if (!clipCountOk) errors.push('clipCount must be auto or a number from 1 to 10');
 
   // ── Languages ────────────────────────────────────────────────────────────
   const spokenLanguage = langOf(s.spokenLanguage, SPOKEN_LANGUAGE_CODES, 'auto');
@@ -217,10 +225,8 @@ function validateSettings(input) {
   const captionsEnabled = asBool(s.captionsEnabled, true);
   let captionStyle = s.captionStyle;
   if (captionStyle !== undefined && captionStyle !== null && captionStyle !== '') {
-    const match = CAPTION_STYLES.find(
-      (n) => n.toLowerCase().replace(/[^a-z]/g, '') === String(captionStyle).toLowerCase().replace(/[^a-z]/g, '')
-    );
-    captionStyle = match || CAPTION_STYLES[0]; // old/unknown id -> first banger style
+    const clean = String(captionStyle).replace(/[^A-Za-z0-9 _-]/g, '').trim().slice(0, 60);
+    captionStyle = clean ? require('./captionStyles').resolveCaptionStyle(clean).name : CAPTION_STYLES[0]; // 48+13 catalogue; unknown -> Risk Taker
   } else {
     captionStyle = CAPTION_STYLES[0];
   }
@@ -275,19 +281,27 @@ function validateSettings(input) {
   const saveBrandKit = asBool(s.saveBrandKit, false);
 
   const settings = {
-    workflow: s.workflow === 'captions' ? 'captions' : 'clips',
+    workflow: ['captions', 'auto-edit'].includes(s.workflow) ? s.workflow : 'clips',
+    // Library-clip source (POST /videos/from-clip): preserved so the worker
+    // never deletes the reused source clip file after processing.
+    sourceClipId: typeof s.sourceClipId === 'string' && /^[A-Za-z0-9-]{1,80}$/.test(s.sourceClipId) ? s.sourceClipId : null,
+    // Per-clip metadata stored live-compatibly when clips columns are absent.
+    clipMetadata: sanitizeClipMetadata(s.clipMetadata),
+    autoEditStyle: typeof s.autoEditStyle === 'string' ? s.autoEditStyle.slice(0, 60) : '',
+    motionGraphics: s.motionGraphics === undefined || s.motionGraphics === null ? true : asBool(s.motionGraphics, true),
+    musicFileKey: typeof s.musicFileKey === 'string' && /^music\/[A-Za-z0-9/_.-]{1,300}$/.test(s.musicFileKey) ? s.musicFileKey : '',
     // layout
     aspectRatio, exportSize: exportSize === 'auto' ? 'auto' : exportSize, followFace,
     // selection
-    clipLength, clipCount,
+    clipLength, clipLengthMode, lengthRange, clipCount,
     // languages
     spokenLanguage, writtenLanguage,
     // signature / music / end card
     signature, music, muteVideo, endCard,
     // captions
     captionsEnabled, captionStyle,
-    captionSize: clampInt(s.captionSize, 10, 40, 20),
-    captionOpacity: clampInt(s.captionOpacity, 0, 100, 100),
+    captionSize: clampInt(s.captionSize, captionsEnabled ? 14 : 10, 40, 20),
+    captionOpacity: clampInt(s.captionOpacity, captionsEnabled ? 60 : 0, 100, 100),
     captionShadow: s.captionShadow === undefined || s.captionShadow === null || s.captionShadow === ''
       ? null : clampInt(s.captionShadow, 0, 100, null),
     captionLines: s.captionLines === undefined || s.captionLines === null || s.captionLines === '' || Number(s.captionLines) === 0
@@ -345,6 +359,20 @@ function sanitizeFont(v) {
   if (typeof v !== 'string') return '';
   // Font family names feed ffmpeg drawtext/libass — keep it boring.
   return v.replace(/[^A-Za-z0-9 _-]/g, '').trim().slice(0, 60);
+}
+
+// clipMetadata: { [clipId or index]: {title,score,description,hashtags,tags} }
+// Capped + sanitized so settings jsonb cannot grow unbounded via the client.
+function sanitizeClipMetadata(v) {
+  if (!v || typeof v !== 'object' || Array.isArray(v)) return {};
+  const { sanitizeMetadata } = require('./clipMetadata');
+  const out = {};
+  for (const [key, value] of Object.entries(v).slice(0, 50)) {
+    if (!/^[A-Za-z0-9-]{1,80}$/.test(key)) continue;
+    const meta = sanitizeMetadata(value || {});
+    if (Object.keys(meta).length) out[key] = meta;
+  }
+  return out;
 }
 
 // Defaults used when a client sends nothing (also used by brand-kit apply).

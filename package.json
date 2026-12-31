@@ -6,7 +6,8 @@
   "scripts": {
     "start": "node --expose-gc src/index.js",
     "dev": "nodemon src/index.js",
-    "worker": "node --expose-gc src/workers/videoWorker.js"
+    "worker": "node --expose-gc src/workers/videoWorker.js",
+    "test": "node --test test/*.test.js"
   },
   "dependencies": {
     "@google/generative-ai": "^0.21.0",

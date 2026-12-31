@@ -26,7 +26,7 @@ async function findViralMomentsGroq(transcript, duration, settings = {}) {
   const text = completion.choices?.[0]?.message?.content || '{}';
   const parsed = JSON.parse(text);
 
-  return validateClips(parsed, duration, settings);
+  return validateClips(parsed, duration, settings, transcript);
 }
 
 module.exports = { findViralMomentsGroq, GROQ_MODEL };

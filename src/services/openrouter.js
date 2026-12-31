@@ -59,7 +59,7 @@ async function findViralMomentsOpenRouter(apiKey, model, transcript, duration, s
   const match = text.match(/\{[\s\S]*\}/);
   const parsed = JSON.parse(match ? match[0] : text);
 
-  return validateClips(parsed, duration, settings);
+  return validateClips(parsed, duration, settings, transcript);
 }
 
 module.exports = { openRouterChat, findViralMomentsOpenRouter };

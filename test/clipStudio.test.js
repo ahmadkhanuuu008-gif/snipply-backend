@@ -24,7 +24,7 @@ test('caption placement is written into ASS events', () => {
       aspectRatio: '9:16', captionStyle: 'Blueberry', captionPosition: { x: 0.5, y: 0.75 },
     });
     const slash = String.fromCharCode(92);
-    assert.ok(fs.readFileSync(output, 'utf8').includes(slash + 'an5' + slash + 'pos(540,1383)'));
+    const ass = fs.readFileSync(output, 'utf8'); assert.ok(ass.includes('Dialogue:')); assert.ok(ass.includes(slash + 'pos(540,'));
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 

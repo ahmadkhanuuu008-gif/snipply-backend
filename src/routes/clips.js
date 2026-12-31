@@ -2,6 +2,7 @@ const router = require('express').Router();
 const auth = require('../middleware/auth');
 const supabase = require('../config/supabase');
 const { getPresignedDownloadUrl } = require('../services/storage');
+const { mergeClipMetadata } = require('../services/clipMetadata');
 
 // Get all clips for user
 router.get('/', auth, async (req, res) => {
@@ -12,7 +13,17 @@ router.get('/', auth, async (req, res) => {
       .eq('user_id', req.user.id)
       .order('created_at', { ascending: false });
 
-    res.json(clips || []);
+    // Merge per-clip metadata: clips columns win when present, otherwise
+    // videos.settings.clipMetadata (keyed by clip id) fills the gaps.
+    const rows = clips || [];
+    const videoIds = [...new Set(rows.map((c) => c.video_id).filter(Boolean))];
+    const metaByVideo = {};
+    if (videoIds.length) {
+      const { data: videos } = await supabase.from('videos')
+        .select('id, settings').in('id', videoIds).eq('user_id', req.user.id);
+      for (const v of videos || []) metaByVideo[v.id] = v.settings?.clipMetadata || {};
+    }
+    res.json(rows.map((clip) => mergeClipMetadata(clip, metaByVideo[clip.video_id]?.[clip.id])));
   } catch (err) {
     res.status(500).json({ error: err.message });
   }

@@ -77,8 +77,11 @@ async function renderExtras(input, output, settings, duration, tempDir, musicPat
   } else {
     args.push('-map', '0:a?');
   }
-  args.push('-t', String(duration), '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '23',
-    '-c:a', 'aac', '-b:a', '128k', '-movflags', '+faststart', '-threads', '1', output);
+  args.push('-t', String(duration), '-c:v', 'libx264', '-profile:v', 'high', '-pix_fmt', 'yuv420p',
+    '-preset', 'veryfast', '-crf', '20',
+    // No music mix = copy audio untouched instead of a lossy re-encode.
+    ...(musicPath ? ['-c:a', 'aac', '-b:a', '160k', '-ar', '48000'] : ['-c:a', 'copy']),
+    '-movflags', '+faststart', '-threads', '1', output);
   await run('ffmpeg', args, { timeout: 10 * 60 * 1000, maxBuffer: 8 * 1024 * 1024 });
   return true;
 }

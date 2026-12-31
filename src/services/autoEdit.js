@@ -180,7 +180,9 @@ function zoomExpr(plan, duration) {
 }
 
 async function renderAutoEdit({ inputPath, outputPath, words, duration, exportSize = '720p', tmpDir, captionStyle = 'Blueberry', customize = {}, onAgents = null, motionGraphics = true }) {
-  const W = exportSize === '1080p' ? 1080 : 720, H = exportSize === '1080p' ? 1920 : 1280;
+  const sizeClass = String(exportSize || '720p').toLowerCase().replace(/p$/, '');
+  const dims = { '1080': [1080, 1920], '720': [720, 1280], '480': [480, 854], '360': [360, 640] }[sizeClass] || [720, 1280];
+  const W = dims[0], H = dims[1];
   // Cut agent: clean-cut silences/fillers/repeats first, remap word timings.
   const cut = cleanCut(words, duration);
   let srcPath = inputPath;
@@ -211,7 +213,10 @@ async function renderAutoEdit({ inputPath, outputPath, words, duration, exportSi
   const { buildAssFile } = require('./captions');
   if (!buildAssFile(captionAssPath, { words }, 0, duration,
     { captionStyle, autoEdit: true, aspectRatio: '9:16',
-      captionPosition: { x: 0.5, y: 0.71 }, ...customize })) captionAssPath = null;
+      captionPosition: { x: 0.5, y: 0.71 }, ...customize })) {
+    // Auto Edit captions are the product: fail clearly, never ship uncaptioned.
+    throw new Error('Captions are on but no caption events could be built from the transcript. Retry with clear speech.');
+  }
   // Decode SFX
   const sfxFiles = {};
   for (const name of [...new Set(plan.sfx.map((s) => s.name))]) {

@@ -1,25 +1,21 @@
-// BYOK auto-posting, scheduling + analytics via Zernio, with ONE full
-// read-write key per user. The legacy `purpose` parameter ("posting" /
-// "analytics") is still accepted for old frontend calls, but it no longer
-// selects a different key: status, saving, deleting, posting and analytics
-// all use the same zernio_keys row. Existing rows encrypted as JSON
-// {posting, analytics} are migrated in code (posting preferred, analytics
-// kept as an auth-failure fallback; see services/zernioKey.js), while new
-// saves store the single key as a plain string. Each user brings their OWN key
-// (free: 2 connected accounts, unlimited uploads; 3rd account is paid by the
-// user to Zernio). Snipply pays $0 and never uses a shared key.
+// BYOK auto-posting, scheduling + analytics via Zernio, with SEPARATE keys
+// per purpose: posting (post now), scheduler (scheduled posts), analytics.
+// Stored as one encrypted JSON {posting,scheduler,analytics} in the existing
+// zernio_keys row (see services/zernioKey.js). Legacy plain-string keys count
+// as all three purposes; legacy {posting,analytics} rows keep working.
+// Each user brings their OWN keys; Snipply pays $0, never a shared key.
 //
-// Key safety: the key is validated with Zernio, then stored AES-256-GCM
+// Key safety: keys are validated with Zernio, then stored AES-256-GCM
 // encrypted in public.zernio_keys (RLS on, no client policies — only this
-// backend's service role can touch it). The encryption key is derived from
-// the server-only SUPABASE_SERVICE_ROLE_KEY. The raw key is never returned
-// to the browser, never logged, and only decrypted in memory to call Zernio.
+// backend's service role can touch it). Raw keys are never returned to the
+// browser (last-4 hint only), never logged, decrypted only to call Zernio.
 const router = require('express').Router();
 const crypto = require('crypto');
 const auth = require('../middleware/auth');
 const supabase = require('../config/supabase');
 const { getSignedUrl } = require('../services/storage');
-const { parseStoredZernioKeys, isZernioAuthError, withZernioKeyFallback } = require('../services/zernioKey');
+const { PURPOSES, isPurpose, resolvePurposeKey, zernioKeyStatus, anyZernioKey,
+  setPurposeKey, removePurposeKey, missingPurposeMessage } = require('../services/zernioKey');
 
 const ZERNIO = 'https://api.zernio.com/v2';
 const PLATFORMS = ['instagram', 'tiktok', 'youtube'];
@@ -81,59 +77,50 @@ async function getKeyRow(userId) {
   return data || null;
 }
 
-const PURPOSES = ['posting', 'analytics'];
-// Kept only so old clients that send ?purpose=... still get a familiar echo
-// in responses. It never selects a different key any more.
-const cleanPurpose = (v) => (PURPOSES.includes(v) ? v : 'posting');
 const hint = (k) => (k ? `…${k.slice(-4)}` : undefined);
+const plainFromRow = (row) => (row ? decrypt(row) : null);
 
-// Decrypt the one row into ordered key candidates: [preferred, fallback?].
-// New/plain rows yield one candidate. Legacy {posting, analytics} rows yield
-// posting first and analytics second, so either old key works for every
-// feature and neither is discarded until the user saves or deletes.
-function keyCandidatesFromRow(row) {
-  if (!row) return [];
-  return parseStoredZernioKeys(decrypt(row));
-}
-
-async function saveKey(userId, apiKey, accounts) {
-  const enc = encrypt(apiKey);
+// Persist an already-serialized stored value (JSON purpose map), encrypted.
+async function saveStored(userId, storedPlain, accounts, hintKey) {
+  const enc = encrypt(storedPlain);
   return supabase.from('zernio_keys').upsert({
     user_id: userId, ...enc,
-    key_hint: hint(apiKey) || '',
+    key_hint: hint(hintKey) || '',
     ...(accounts ? { accounts } : {}),
     updated_at: new Date().toISOString(),
   }, { onConflict: 'user_id' });
 }
 
-// Status: connected? key hint (last 4 only) + connected IG/TikTok/YouTube
-// accounts. Same answer for purpose=posting and purpose=analytics.
+// Status: per-purpose keys {posting| scheduler|analytics:{connected,keyHint}}
+// plus legacy connected/keyHint/accounts for existing clients. Accounts are
+// fetched with the first connected purpose key (posting, then scheduler,
+// then analytics).
 router.get('/zernio/status', auth, async (req, res) => {
   try {
-    const purpose = cleanPurpose(req.query.purpose);
+    const purpose = isPurpose(req.query.purpose) ? req.query.purpose : 'posting';
     const row = await getKeyRow(req.user.id);
-    const candidates = keyCandidatesFromRow(row);
-    if (!candidates.length) return res.json({ connected: false, purpose, accounts: [], connectedAccounts: [] });
+    const plain = plainFromRow(row);
+    const keys = zernioKeyStatus(plain);
+    const apiKey = anyZernioKey(plain);
+    if (!apiKey) return res.json({ connected: false, purpose, keys, accounts: [], connectedAccounts: [] });
     let accounts = Array.isArray(row.accounts) ? row.accounts : [];
-    let apiKey = candidates[0];
     try {
-      const resolved = await withZernioKeyFallback(candidates, (key) => fetchAccounts(key));
-      apiKey = resolved.apiKey;
-      accounts = resolved.result;
+      accounts = await fetchAccounts(apiKey);
       await supabase.from('zernio_keys').update({ accounts, key_hint: hint(apiKey) || '', updated_at: new Date().toISOString() }).eq('user_id', req.user.id);
     } catch { /* keep cached accounts if Zernio is briefly unreachable */ }
-    res.json({ connected: true, purpose, keyHint: hint(apiKey), accounts, connectedAccounts: accounts });
+    res.json({ connected: true, purpose, keys, keyHint: hint(apiKey), accounts, connectedAccounts: accounts });
   } catch (err) {
     res.status(500).json({ error: 'Could not load social status' });
   }
 });
 
-// Save + validate the user's own Zernio key. Saving from either the Social
-// accounts page (purpose=posting) or the Analytics page (purpose=analytics)
-// updates the same single key and replaces any legacy pair.
+// Save + validate ONE purpose key: POST {purpose: posting|scheduler|
+// analytics, apiKey}. Only that purpose changes; the other keys stay.
+// No purpose = posting (old clients).
 router.post('/zernio/key', auth, async (req, res) => {
   try {
-    const purpose = cleanPurpose(req.body?.purpose);
+    const purpose = req.body?.purpose === undefined ? 'posting' : req.body.purpose;
+    if (!isPurpose(purpose)) return res.status(400).json({ error: `purpose must be one of: ${PURPOSES.join(', ')}` });
     const apiKey = String(req.body?.apiKey || '').trim();
     if (apiKey.length < 10 || apiKey.length > 300) return res.status(400).json({ error: 'Paste your Zernio API key first.' });
     let accounts;
@@ -143,44 +130,64 @@ router.post('/zernio/key', auth, async (req, res) => {
     } catch (err) {
       return res.status(400).json({ error: 'Zernio did not accept that key. Copy it again from zernio.com/dashboard/api-keys.' });
     }
-    const { error } = await saveKey(req.user.id, apiKey, accounts);
+    const row = await getKeyRow(req.user.id);
+    const stored = setPurposeKey(plainFromRow(row), purpose, apiKey);
+    const { error } = await saveStored(req.user.id, stored, accounts, anyZernioKey(stored));
     if (error) return res.status(500).json({ error: 'Could not save your key securely. Try again.' });
-    res.json({ connected: true, purpose, keyHint: hint(apiKey), accounts, connectedAccounts: accounts });
+    res.json({ connected: true, purpose, keys: zernioKeyStatus(stored), keyHint: hint(apiKey), accounts, connectedAccounts: accounts });
   } catch {
     res.status(500).json({ error: 'Could not save your key. Try again.' });
   }
 });
 
-// Deleting from either page removes the user's one Zernio key entirely.
+// DELETE ?purpose=posting|scheduler|analytics removes ONLY that purpose;
+// no purpose removes the whole row (legacy clients).
 router.delete('/zernio/key', auth, async (req, res) => {
   try {
-    const purpose = cleanPurpose(req.query.purpose || req.body?.purpose);
-    const { error } = await supabase.from('zernio_keys').delete().eq('user_id', req.user.id);
+    const purpose = req.query.purpose || req.body?.purpose;
+    if (purpose !== undefined && !isPurpose(purpose)) {
+      return res.status(400).json({ error: `purpose must be one of: ${PURPOSES.join(', ')}` });
+    }
+    const row = await getKeyRow(req.user.id);
+    if (!row) return res.json({ connected: false, purpose: purpose || null, keys: zernioKeyStatus(null), accounts: [], connectedAccounts: [] });
+    if (!purpose) {
+      const { error } = await supabase.from('zernio_keys').delete().eq('user_id', req.user.id);
+      if (error) return res.status(500).json({ error: 'Could not remove your Zernio key. Try again.' });
+      return res.json({ connected: false, purpose: null, keys: zernioKeyStatus(null), accounts: [], connectedAccounts: [] });
+    }
+    const stored = removePurposeKey(plainFromRow(row), purpose);
+    if (!stored) {
+      const { error } = await supabase.from('zernio_keys').delete().eq('user_id', req.user.id);
+      if (error) return res.status(500).json({ error: 'Could not remove your Zernio key. Try again.' });
+      return res.json({ connected: false, purpose, keys: zernioKeyStatus(null), accounts: [], connectedAccounts: [] });
+    }
+    const accounts = Array.isArray(row.accounts) ? row.accounts : [];
+    const { error } = await saveStored(req.user.id, stored, accounts, anyZernioKey(stored));
     if (error) return res.status(500).json({ error: 'Could not remove your Zernio key. Try again.' });
-    res.json({ connected: false, purpose, accounts: [], connectedAccounts: [] });
+    res.json({ connected: true, purpose, keys: zernioKeyStatus(stored), accounts, connectedAccounts: accounts });
   } catch {
     res.status(500).json({ error: 'Could not remove your Zernio key. Try again.' });
   }
 });
 
-// Post or schedule one of the user's clips to their connected accounts.
-// Uses the same single Zernio key as analytics/status (legacy analytics-only
-// keys therefore work here too). Body: { clipId, accountIds: [], caption,
-// title?, scheduledFor?, timezone? }
+// Post or schedule one of the user's clips. Post-now uses the POSTING key,
+// scheduled posts use the SCHEDULER key (legacy plain key serves both).
+// Body: { clipId, accountIds: [], caption, title?, scheduledFor?, timezone? }
 router.post('/zernio/post', auth, async (req, res) => {
   try {
     const { clipId, accountIds, caption, title, scheduledFor, timezone } = req.body || {};
     if (!clipId || !Array.isArray(accountIds) || accountIds.length === 0) {
       return res.status(400).json({ error: 'Pick a clip and at least one account.' });
     }
+    const purpose = scheduledFor ? 'scheduler' : 'posting';
     const row = await getKeyRow(req.user.id);
-    const candidates = keyCandidatesFromRow(row);
-    if (!candidates.length) return res.status(400).json({ error: 'Connect your Zernio key first on Social accounts.' });
+    const apiKey = resolvePurposeKey(plainFromRow(row), purpose);
+    if (!apiKey) return res.status(400).json({ error: missingPurposeMessage(purpose), missingPurpose: purpose });
 
     const { data: clip } = await supabase.from('clips').select('*').eq('id', clipId).eq('user_id', req.user.id).maybeSingle();
     if (!clip?.file_key) return res.status(404).json({ error: 'Clip not found.' });
 
-    const { result } = await withZernioKeyFallback(candidates, async (apiKey) => {
+    const result = await (async (apiKey) => {
       const accounts = await fetchAccounts(apiKey);
       const chosen = accounts.filter((a) => accountIds.includes(a.id));
       if (chosen.length === 0) {
@@ -191,7 +198,7 @@ router.post('/zernio/post', auth, async (req, res) => {
 
       // Upload the clip file into the user's Zernio media so scheduled posts
       // never depend on a Snipply signed URL expiring. Fetched inside the
-      // attempt so a legacy-key fallback never reuses a consumed stream.
+      // attempt so a retry never reuses a consumed stream.
       const signedUrl = await getSignedUrl(clip.file_key, 3600);
       const fileRes = await fetch(signedUrl, { signal: AbortSignal.timeout(120000) });
       if (!fileRes.ok || !fileRes.body) {
@@ -230,17 +237,16 @@ router.post('/zernio/post', auth, async (req, res) => {
           ...(scheduledFor ? { scheduledFor, timezone: timezone || 'UTC' } : { publishNow: true }),
         }),
       });
-      return { ok: true, scheduled: Boolean(scheduledFor), post: post?.data || post, platforms: chosen.map((a) => a.platform), accounts, connectedAccounts: accounts };
-    });
+      return { ok: true, scheduled: Boolean(scheduledFor), purpose, post: post?.data || post, platforms: chosen.map((a) => a.platform), accounts, connectedAccounts: accounts };
+    })(apiKey);
     res.json(result);
   } catch (err) {
     res.status(err.status && err.status < 500 ? 400 : 502).json({ error: err.message || 'Posting failed. Try again.' });
   }
 });
 
-// Analytics: real Zernio metrics for the user's own connected accounts,
-// using the same single Zernio key as posting/status (legacy posting-only
-// keys therefore work here too). Always returns the connected accounts list
+// Analytics: real Zernio metrics using the ANALYTICS key only (legacy plain
+// key serves it too). Always returns the connected accounts list
 // as both `accounts` (existing clients) and `connectedAccounts`.
 // GET /v2/metrics/posts (views/likes/comments/shares/saves/reach/impressions/
 // engagementRate; null = platform does not report it) + followers from
@@ -250,18 +256,15 @@ router.get('/zernio/analytics', auth, async (req, res) => {
   try {
     const days = [7, 30, 90].includes(Number(req.query.days)) ? Number(req.query.days) : 30;
     const row = await getKeyRow(req.user.id);
-    const candidates = keyCandidatesFromRow(row);
-    if (!candidates.length) {
-      return res.json({ connected: false, days, accounts: [], connectedAccounts: [], posts: [], daily: [], platforms: [], totals: null });
+    const plain = plainFromRow(row);
+    const apiKey = resolvePurposeKey(plain, 'analytics');
+    if (!apiKey) {
+      return res.json({ connected: false, missingPurpose: 'analytics', error: missingPurposeMessage('analytics'),
+        keys: zernioKeyStatus(plain), days, accounts: [], connectedAccounts: [], posts: [], daily: [], platforms: [], totals: null });
     }
-    const { result } = await withZernioKeyFallback(candidates, async (apiKey) => {
+    const result = await (async (apiKey) => {
       const keyHint = hint(apiKey);
-      const accounts = await fetchAccounts(apiKey).catch((err) => {
-        // Let a legacy second key be tried on auth rejection; for a transient
-        // Zernio failure keep the cached connected-accounts list.
-        if (isZernioAuthError(err)) throw err;
-        return Array.isArray(row.accounts) ? row.accounts : [];
-      });
+      const accounts = await fetchAccounts(apiKey).catch(() => (Array.isArray(row.accounts) ? row.accounts : []));
       if (!accounts.length) {
         return { connected: true, keyHint, days, accounts: [], connectedAccounts: [], posts: [], daily: [], platforms: [], totals: null };
       }
@@ -323,8 +326,8 @@ router.get('/zernio/analytics', auth, async (req, res) => {
         const list = posts.filter((p) => p.accountId === a.id);
         return { ...a, followers: followers[a.id] ?? null, posts: list.length, views: sum(list, 'views'), engagement: sum(list, 'engagement') };
       });
-      return { connected: true, keyHint, days, accounts: accountRows, connectedAccounts: accountRows, posts, daily, platforms, totals };
-    });
+      return { connected: true, keyHint, keys: zernioKeyStatus(plain), days, accounts: accountRows, connectedAccounts: accountRows, posts, daily, platforms, totals };
+    })(apiKey);
     res.json(result);
   } catch (err) {
     res.status(502).json({ error: 'Could not load analytics from Zernio. Try again in a minute.' });

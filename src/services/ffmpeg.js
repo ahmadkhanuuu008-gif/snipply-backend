@@ -38,25 +38,44 @@ const ASPECT_MAP = {
   '16:9': { w: 1920, h: 1080 },
 };
 
-const even = (n) => Math.round(n / 2) * 2;
+const even = (n) => Math.max(2, Math.round(n / 2) * 2);
 
-// Output dimensions for an aspect ratio ('auto' exportSize = 1080p base)
+// Export size = short-side class: 1080/720/480/360 (auto = 1080).
+// 9:16 -> 1080x1920 / 720x1280 / 480x854 / 360x640; 16:9 -> 1920x1080 /
+// 1280x720 / 854x480 / 640x360; square 1080/720/480/360.
+function normalizeExportSize(exportSize) {
+  const raw = String(exportSize ?? 'auto').trim().toLowerCase().replace(/p$/i, '');
+  return ['1080', '720', '480', '360'].includes(raw) ? raw : '1080';
+}
 function getAspectDimensions(ratio, exportSize) {
   const base = ASPECT_MAP[ratio] || ASPECT_MAP['9:16'];
-  if (exportSize === '720p') {
-    return { w: even(base.w * (2 / 3)), h: even(base.h * (2 / 3)) };
-  }
-  return { w: base.w, h: base.h };
+  const scale = Number(normalizeExportSize(exportSize)) / 1080;
+  return { w: even(base.w * scale), h: even(base.h * scale) };
 }
 
-async function makeClip(videoPath, start, end, outputPath, ratio = '9:16', exportSize = 'auto') {
+// Crop-to-fill reframe (never letterbox pad): scale up until both sides
+// cover the target, then center-crop the overflow.
+function reframeFilter(w, h) {
+  return `scale=${w}:${h}:force_original_aspect_ratio=increase:flags=lanczos,crop=${w}:${h},setsar=1`;
+}
+
+// Quality ladder within free-tier render limits: lower CRF than before
+// (was ultrafast/CRF26), veryfast preset, 160k audio, faststart.
+function encodeArgs(exportSize, { intermediate = false } = {}) {
+  const size = normalizeExportSize(exportSize);
+  const crf = intermediate ? 16 : { '1080': 19, '720': 20, '480': 21, '360': 22 }[size];
+  const audioKbps = size === '1080' || size === '720' ? 160 : 128;
+  return `-c:v libx264 -profile:v high -pix_fmt yuv420p -preset veryfast -crf ${crf} ` +
+    `-c:a aac -b:a ${audioKbps}k -ar 48000 -movflags +faststart -threads 1`;
+}
+
+async function makeClip(videoPath, start, end, outputPath, ratio = '9:16', exportSize = 'auto', options = {}) {
   const duration = Math.max(0.5, end - start);
   const { w, h } = getAspectDimensions(ratio, exportSize);
-  const vf = `scale=${w}:${h}:force_original_aspect_ratio=decrease,pad=${w}:${h}:(ow-iw)/2:(oh-ih)/2`;
+  const vf = reframeFilter(w, h);
   const cmdWithCodecs =
     `ffmpeg -ss ${start} -i "${videoPath}" -t ${duration} ` +
-    `-vf "${vf}" ` +
-    `-c:v libx264 -preset ultrafast -crf 26 -c:a aac -b:a 96k -movflags +faststart -threads 1 "${outputPath}" -y`;
+    `-vf "${vf}" ${encodeArgs(exportSize, options)} "${outputPath}" -y`;
   const cmdNoCodecs =
     `ffmpeg -ss ${start} -i "${videoPath}" -t ${duration} ` +
     `-vf "${vf}" ` +
@@ -81,7 +100,7 @@ async function convertToAspectRatio(inputPath, outputPath, ratio = '9:16', expor
   const { w, h } = getAspectDimensions(ratio, exportSize);
   try {
     await execAsync(
-      `ffmpeg -i "${inputPath}" -vf "scale=${w}:${h}:force_original_aspect_ratio=decrease,pad=${w}:${h}:(ow-iw)/2:(oh-ih)/2" -c:a copy "${outputPath}" -y`,
+      `ffmpeg -i "${inputPath}" -vf "${reframeFilter(w, h)}" ${encodeArgs(exportSize)} "${outputPath}" -y`,
       OPTS
     );
   } catch (err) {
@@ -99,4 +118,4 @@ async function getVideoDuration(videoPath) {
   return parseFloat(stdout.trim());
 }
 
-module.exports = { extractAudioWav, makeClip, getVideoDuration, getAspectDimensions, convertToAspectRatio };
+module.exports = { extractAudioWav, makeClip, getVideoDuration, getAspectDimensions, convertToAspectRatio, normalizeExportSize, reframeFilter, encodeArgs };

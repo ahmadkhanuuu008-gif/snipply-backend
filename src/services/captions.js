@@ -9,6 +9,24 @@ const { getAspectDimensions } = require('./ffmpeg');
 const { resolveCaptionStyle, resolveAutoEditCaptionStyle, applyCustomize, CAPTION_FONTS } = require('./captionStyles');
 const { parseFont, firstColor } = require('./captionBanger');
 
+// Segment -> word fallback: some Whisper responses carry segments with text
+// but no word timestamps. Spread each segment's words evenly across its
+// span so captions still render with sane timing instead of vanishing.
+function wordsFromSegments(segments) {
+  const words = [];
+  for (const seg of segments || []) {
+    const text = String(seg?.text || '').trim();
+    const start = Number(seg?.start); const end = Number(seg?.end);
+    if (!text || !Number.isFinite(start) || !Number.isFinite(end) || end <= start) continue;
+    const parts = text.split(/\s+/).filter(Boolean);
+    const step = (end - start) / parts.length;
+    parts.forEach((word, i) => words.push({
+      word, start: start + i * step, end: start + (i + 1) * step,
+    }));
+  }
+  return words;
+}
+
 function groupWords(words, maxWords = 4, maxChars = 18) {
   const lines = []; let cur = []; let chars = 0;
   for (const w of words) {
@@ -457,8 +475,19 @@ function buildAssFile(destPath, whisperData, start, end, style = {}) {
   const clipDur = Math.max(0, end - start);
 
   let events = [];
-  if (words.length > 0) {
-    const inRange = words.filter((w) => (w.end ?? 0) > start && (w.start ?? 0) < end);
+  // Word timestamps preferred; segment text is the fallback (also when the
+  // words array exists but has nothing inside this clip's range).
+  let effectiveWords = words.filter((w) => w && String(w.word || '').trim()
+    && Number.isFinite(Number(w.start)) && Number.isFinite(Number(w.end)));
+  if (!effectiveWords.some((w) => (w.end ?? 0) > start && (w.start ?? 0) < end)) {
+    const fromSegments = wordsFromSegments(segments);
+    if (fromSegments.length) effectiveWords = fromSegments;
+    else if (!effectiveWords.length && String(whisperData?.text || '').trim() && clipDur > 0) {
+      effectiveWords = wordsFromSegments([{ start, end, text: whisperData.text }]);
+    }
+  }
+  if (effectiveWords.length > 0) {
+    const inRange = effectiveWords.filter((w) => (w.end ?? 0) > start && (w.start ?? 0) < end);
     const maxLines = Math.max(1, Math.min(3, Math.round(Number(style.captionLines) || 1)));
     const perLine = tpl ? tpl.per : 4;
     const lines = groupWords(inRange, tpl && tpl.banger ? perLine : perLine * maxLines,
@@ -473,23 +502,23 @@ function buildAssFile(destPath, whisperData, start, end, style = {}) {
         end: Math.min(clipDur, l.end - start),
       })),
     }));
-  } else if (segments.length > 0) {
-    events = segments
-      .filter((s) => (s.end ?? 0) > start && (s.start ?? 0) < end)
-      .map((s) => ({ start: Math.max(0, s.start - start), end: Math.min(clipDur, s.end - start), text: (s.text || '').trim() }));
   }
   events = events.filter((e) => e.text && e.end > e.start && e.end - e.start >= 0.08);
 
   const hook = style.autoHook && style.autoHook.enabled && style.autoHook.text
     ? style.autoHook : null;
-  if (events.length === 0 && !hook) return null;
+  // No caption events = no burned captions. Return null so the caller can
+  // fail clearly instead of shipping an uncaptioned clip (hook-only mode
+  // explicitly chosen by the user is the one exception).
+  if (events.length === 0 && !(hook && hook.showHookOnly)) return null;
   if (hook && hook.showHookOnly) events = [];
 
   const ratio = style.aspectRatio || '9:16';
   const { w: playW, h: playH } = getAspectDimensions(ratio);
   const scale = playH / 1280;
-  const captionSize = clampNum(style.captionSize, 10, 40, 20); // 20 = small/medium size
-  const captionOpacity = clampNum(style.captionOpacity, 0, 100, 100);
+  // Visibility safeguards: burned captions must actually be readable.
+  const captionSize = clampNum(style.captionSize, 14, 40, 20); // 20 = default size
+  const captionOpacity = clampNum(style.captionOpacity, 60, 100, 100);
   const requestedFont = String(style.font || (tpl && tpl.font) || 'DejaVu Sans').replace(/[',]/g, ' ').trim() || 'DejaVu Sans';
   // Exact template fonts: 'Inter ExtraBold' = Inter 800, 'Cause Black' =
   // Cause 900 (SIL OFL), 'TeX Gyre Heros' = GUST OTF installed in Dockerfile.
@@ -513,7 +542,7 @@ function buildAssFile(destPath, whisperData, start, end, style = {}) {
     : hexToAss((tpl && tpl.outline) || '#000000', captionOpacity);
   const backCol = tpl && tpl.glow ? hexToAss(tpl.glowColor || tpl.hi, 55) : '&H7F000000';
 
-  const fontSize = Math.max(6, Math.round(23 * (captionSize / 20) * scale * (tpl && tpl.scale ? tpl.scale : 1)));
+  const fontSize = Math.max(Math.round(playH * 0.042), Math.round(54 * (captionSize / 20) * scale * (tpl && tpl.scale ? tpl.scale : 1))); // big, clearly visible burned captions
   const outline = style.captionStroke != null && style.captionStroke !== ''
     ? Math.max(0, Math.round(fontSize * (clampNum(style.captionStroke, 0, 100, 0) / 100) * 0.30))
     : tpl && tpl.stroke ? Math.max(1, Math.round(fontSize * tpl.stroke * 0.35)) : Math.max(2, Math.round(5 * scale));
@@ -567,7 +596,7 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
   // bottom-centre above marginV). Entry \move tags animate around this.
   const posIn = style.captionPosition;
   const hasPos = posIn && Number.isFinite(posIn.x) && Number.isFinite(posIn.y);
-  const clamp01 = (n) => Math.min(0.95, Math.max(0.05, n));
+  const clamp01 = (n) => Math.min(0.92, Math.max(0.08, n));
   const capX = hasPos ? Math.round(clamp01(posIn.x) * playW) : tpl && tpl.alignLeft ? Math.round(playW*0.08) : Math.round(playW / 2);
   const capY = hasPos ? Math.round(clamp01(posIn.y) * playH)
     : tpl && tpl.posY ? Math.round(tpl.posY*playH) : Math.round(playH - marginV - fontSize * 0.55);
@@ -750,10 +779,10 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 
 async function burnCaptions(inputPath, assPath, outputPath) {
   // Logged so production runs show the exact render command used per clip.
-  const cmd = `ffmpeg -i "${inputPath}" -vf "ass=${assPath}" -c:v libx264 -preset veryfast -crf 23 -c:a copy -movflags +faststart "${outputPath}" -y`;
+  const cmd = `ffmpeg -i "${inputPath}" -vf "ass=${assPath}" -c:v libx264 -profile:v high -pix_fmt yuv420p -preset veryfast -crf 20 -c:a copy -movflags +faststart -threads 1 "${outputPath}" -y`;
   console.log(`[captions] ffmpeg: ${cmd}`);
   await execAsync(cmd, { timeout: 10 * 60 * 1000 });
   return outputPath;
 }
 
-module.exports = { buildAssFile, burnCaptions, groupWords, hexToAss, CAPTION_FONTS, semanticWordColor };
+module.exports = { buildAssFile, burnCaptions, groupWords, wordsFromSegments, hexToAss, CAPTION_FONTS, semanticWordColor };

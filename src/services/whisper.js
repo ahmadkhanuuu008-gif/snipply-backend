@@ -5,7 +5,6 @@
 // (Transformers.js/WASM) at $0 server cost — see README "Captions & Whisper".
 const Groq = require('groq-sdk');
 const fs = require('fs');
-const { buildPrompt, validateClips } = require('./clipSelection');
 
 let client = null;
 function getClient() {
@@ -16,6 +15,14 @@ function getClient() {
   return client;
 }
 
+// Whisper takes ISO-639-1; map UI codes it does not accept directly.
+function normalizeWhisperLanguage(code) {
+  if (!code || code === 'auto') return undefined;
+  const map = { 'zh-TW': 'zh', fil: 'tl', hinglish: undefined };
+  const mapped = Object.prototype.hasOwnProperty.call(map, code) ? map[code] : String(code).toLowerCase();
+  return /^[a-z]{2,3}$/.test(mapped || '') ? mapped : undefined;
+}
+
 async function transcribeAudio(audioFilePath, options = {}) {
   const groq = getClient();
   const params = {
@@ -24,7 +31,8 @@ async function transcribeAudio(audioFilePath, options = {}) {
     response_format: 'verbose_json',
     timestamp_granularities: ['word', 'segment'],
   };
-  if (options.language) params.language = options.language;
+  const language = normalizeWhisperLanguage(options.language);
+  if (language) params.language = language;
   try {
     return await groq.audio.transcriptions.create(params);
   } catch (err) {
@@ -39,4 +47,4 @@ async function transcribeAudio(audioFilePath, options = {}) {
   }
 }
 
-module.exports = { transcribeAudio };
+module.exports = { transcribeAudio, normalizeWhisperLanguage };

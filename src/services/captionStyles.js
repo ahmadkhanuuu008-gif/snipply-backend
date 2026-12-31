@@ -117,7 +117,7 @@ const norm = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9]/g, '');
 // to a template, or null for legacy/custom settings.
 function resolveCaptionStyle(name) {
   if (!name) return null;
-  return resolveBangerStyle(name) || { ...BANGER_TEMPLATES[0] };
+  return resolveAnyBangerStyle(name) || resolveBangerStyle(name) || { ...BANGER_TEMPLATES[0] };
 }
 
 function listCaptionStyles() {

@@ -124,7 +124,7 @@ async function findViralMomentsXkiro(transcript, duration, settings = {}) {
   const { buildPrompt, validateClips } = require('./clipSelection');
   const prompt = buildPrompt(transcript, duration, settings);
   const { out, model } = await xkiroJob('clipping', [{ role: 'user', content: prompt }],
-    { timeoutMs: 20000, validate: (raw) => validateClips(parseJson(raw), duration, settings) });
+    { timeoutMs: 20000, validate: (raw) => validateClips(parseJson(raw), duration, settings, transcript) });
   return { ...out, model };
 }
 /** SenseNova U1.5 Lite image (async job API). 20 free/rolling-24h/account;

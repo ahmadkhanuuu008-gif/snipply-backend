@@ -4,7 +4,10 @@ const usageLimit = require('../middleware/usageLimit');
 const turnstile = require('../middleware/turnstile');
 const crypto = require('crypto');
 const supabase = require('../config/supabase');
-const { getPresignedUploadUrl, getSignedUrl, getVideoSourceUrl, uploadFile, uploadVideoFile } = require('../services/storage');
+const { getPresignedUploadUrl, getSignedUrl, getVideoSourceUrl, uploadFile, uploadVideoFile, deleteFile } = require('../services/storage');
+const { validateSettings } = require('../services/settingsSchema');
+const { mergeClipMetadata } = require('../services/clipMetadata');
+const { isStaleVideo, staleErrorMessage, canDeleteVideo, deletableStorageKeys } = require('../services/projects');
 const { getYouTubeVideoId } = require('../services/youtube');
 const { getYouTubeTitle } = require('../services/videoTitle');
 const { addVideoJob } = require('../services/queue');
@@ -28,6 +31,17 @@ const uploadSingle = (req, res, next) => upload.single('file')(req, res, (err) =
   return res.status(400).json({ error: err.message || 'Upload failed' });
 });
 
+// Mark very old draft/active projects failed so they stop looking alive
+// forever (dead worker, abandoned draft). Returns the possibly-updated row.
+async function markStaleIfNeeded(video) {
+  if (!video || !isStaleVideo(video)) return video;
+  const error = staleErrorMessage(video);
+  try {
+    await supabase.from('videos').update({ status: 'failed', error }).eq('id', video.id);
+  } catch { /* marking is best-effort; still report the stale state */ }
+  return { ...video, status: 'failed', error };
+}
+
 // GET /api/videos — list user's videos
 router.get('/', auth, async (req, res) => {
   try {
@@ -37,7 +51,9 @@ router.get('/', auth, async (req, res) => {
       .eq('user_id', req.user.id)
       .order('created_at', { ascending: false })
       .limit(25);
-    res.json(videos || []);
+    const cleaned = [];
+    for (const video of videos || []) cleaned.push(await markStaleIfNeeded(video));
+    res.json(cleaned);
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
@@ -54,6 +70,46 @@ router.get('/usage', auth, async (req, res) => {
       limit: credits.credits_limit,
       plan: 'free'
     });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// POST /api/videos/from-clip {clipId} — new draft project reusing a library
+// clip as its source. The draft references the clip's file_key and records
+// settings.sourceClipId so processing/deletion never deletes the source file.
+router.post('/from-clip', auth, async (req, res) => {
+  try {
+    const clipId = req.body?.clipId;
+    if (!clipId || typeof clipId !== 'string') {
+      return res.status(400).json({ error: 'clipId is required' });
+    }
+    const { data: clip } = await supabase.from('clips').select('*')
+      .eq('id', clipId).eq('user_id', req.user.id).maybeSingle();
+    if (!clip?.file_key) return res.status(404).json({ error: 'Clip not found' });
+
+    const settings = {
+      workflow: 'clips',
+      sourceClipId: clip.id,
+      clipMetadata: {
+        [clip.id]: {
+          title: clip.title || undefined,
+          score: clip.virality_score ?? undefined,
+          description: clip.description || undefined,
+          hashtags: clip.hashtags || undefined,
+          tags: clip.tags || undefined,
+        },
+      },
+    };
+    const { data: video, error } = await supabase.from('videos').insert({
+      user_id: req.user.id,
+      file_key: clip.file_key,
+      original_name: clip.title || 'Library clip',
+      status: 'draft',
+      settings,
+    }).select().single();
+    if (error) return res.status(500).json({ error: error.message });
+    res.json({ videoId: video.id, draft: true, sourceClipId: clip.id, title: video.original_name });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
@@ -275,15 +331,24 @@ router.post('/:videoId/process', auth, turnstile, usageLimit, async (req, res) =
       return res.status(409).json({ error: 'This video is already being processed' });
     }
 
-    // Persist Clip Settings on the video record (jsonb column)
-    const savedSettings = settings && typeof settings === 'object' ? settings : (video.settings || {});
-    if (settings && typeof settings === 'object') {
-      const { error: saveErr } = await supabase
-        .from('videos')
-        .update({ settings: savedSettings })
-        .eq('id', videoId);
-      if (saveErr) return res.status(500).json({ error: saveErr.message });
+    // Validate + normalize Clip Settings server-side before queueing, so the
+    // worker renders exactly what was chosen. Existing saved settings sit
+    // underneath (preserves sourceClipId / clipMetadata when the client
+    // omits them); validated values win for every known key.
+    const mergedInput = {
+      ...(video.settings || {}),
+      ...(settings && typeof settings === 'object' ? settings : {}),
+    };
+    const validated = validateSettings(mergedInput);
+    if (!validated.ok) {
+      return res.status(400).json({ error: validated.errors.join('; '), errors: validated.errors });
     }
+    const savedSettings = { ...(video.settings || {}), ...validated.settings };
+    const { error: saveErr } = await supabase
+      .from('videos')
+      .update({ settings: savedSettings })
+      .eq('id', videoId);
+    if (saveErr) return res.status(500).json({ error: saveErr.message });
 
     // Mark queued before starting the worker so an inline worker cannot be
     // overwritten by a later status update.
@@ -324,6 +389,8 @@ router.get('/:videoId/status', auth, async (req, res) => {
     if (!video) {
       return res.status(404).json({ error: 'Video not found' });
     }
+    const fresh = await markStaleIfNeeded(video);
+    Object.assign(video, fresh);
 
     const { clipProgress } = require('../services/clipProgress');
     let sourceUrl = null;
@@ -343,19 +410,28 @@ router.get('/:videoId/clips', auth, async (req, res) => {
   try {
     const { data: video } = await supabase
       .from('videos')
-      .select('id, user_id')
+      .select('id, user_id, settings')
       .eq('id', req.params.videoId)
       .eq('user_id', req.user.id)
       .single();
 
     if (!video) return res.status(404).json({ error: 'Video not found' });
 
-    const { data: clips } = await supabase
-      .from('clips')
-      .select('id, title, file_key, start_time, end_time, virality_score, duration, created_at')
-      .eq('video_id', req.params.videoId)
-      .eq('user_id', req.user.id)
+    // Prefer metadata columns when the migration has run; fall back to the
+    // base columns + settings.clipMetadata when they do not exist yet.
+    const baseCols = 'id, title, file_key, start_time, end_time, virality_score, duration, created_at';
+    let clipsResult = await supabase.from('clips')
+      .select(`${baseCols}, description, hashtags, tags`)
+      .eq('video_id', req.params.videoId).eq('user_id', req.user.id)
       .order('start_time', { ascending: true });
+    if (clipsResult.error) {
+      clipsResult = await supabase.from('clips').select(baseCols)
+        .eq('video_id', req.params.videoId).eq('user_id', req.user.id)
+        .order('start_time', { ascending: true });
+    }
+    const storedMeta = video.settings?.clipMetadata || {};
+    const clips = (clipsResult.data || []).map((clip, i) =>
+      mergeClipMetadata(clip, storedMeta[clip.id] || storedMeta[String(i)]));
 
     const withUrls = [];
     for (const clip of clips || []) {
@@ -367,6 +443,54 @@ router.get('/:videoId/clips', auth, async (req, res) => {
       }
     }
     res.json(withUrls);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// DELETE /api/videos/:id — owner-only project delete. Active jobs block
+// unless stale. Clip rows + storage are removed, except files still
+// referenced by another project/clip (reused library clip source).
+router.delete('/:videoId', auth, async (req, res) => {
+  try {
+    const { data: video } = await supabase.from('videos').select('*')
+      .eq('id', req.params.videoId).eq('user_id', req.user.id).maybeSingle();
+    if (!video) return res.status(404).json({ error: 'Video not found' });
+
+    const verdict = canDeleteVideo(video);
+    if (!verdict.ok) return res.status(409).json({ error: verdict.reason });
+
+    const { data: clips } = await supabase.from('clips').select('id, file_key')
+      .eq('video_id', video.id).eq('user_id', req.user.id);
+
+    const candidateKeys = deletableStorageKeys(video, clips || []);
+    const referenced = new Set();
+    if (candidateKeys.length) {
+      const [{ data: otherVideos }, { data: otherClips }] = await Promise.all([
+        supabase.from('videos').select('file_key').in('file_key', candidateKeys).neq('id', video.id),
+        supabase.from('clips').select('file_key').in('file_key', candidateKeys).neq('video_id', video.id),
+      ]);
+      for (const row of [...(otherVideos || []), ...(otherClips || [])]) {
+        if (row.file_key) referenced.add(row.file_key);
+      }
+    }
+    const keysToDelete = deletableStorageKeys(video, clips || [], referenced);
+
+    let storageFailures = 0;
+    for (const key of keysToDelete) {
+      try { await deleteFile(key); } catch { storageFailures += 1; }
+    }
+
+    const { error: clipsErr } = await supabase.from('clips').delete()
+      .eq('video_id', video.id).eq('user_id', req.user.id);
+    if (clipsErr) return res.status(500).json({ error: clipsErr.message });
+    const { error: videoErr } = await supabase.from('videos').delete()
+      .eq('id', video.id).eq('user_id', req.user.id);
+    if (videoErr) return res.status(500).json({ error: videoErr.message });
+
+    res.json({ ok: true, deleted: true, videoId: video.id,
+      clipsDeleted: (clips || []).length, filesDeleted: keysToDelete.length - storageFailures,
+      ...(storageFailures ? { storageFailures } : {}) });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }

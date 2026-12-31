@@ -25,7 +25,7 @@ async function findViralMoments(transcript, duration, settings = {}) {
   const parsed = JSON.parse(match ? match[0] : text);
 
   // Shared validation: clamped duration, score sort, title required
-  return validateClips(parsed, duration, settings);
+  return validateClips(parsed, duration, settings, transcript);
 }
 
 module.exports = { findViralMoments, buildPrompt, MOMENTS_MODEL };
