@@ -12,7 +12,8 @@ module.exports = cors({
     ...frontendOrigins,
     'https://snipplytools.vercel.app',
     // Separate co-founder analytics site (view-only, allowlisted emails).
-    'https://snipply-cofounder.vercel.app',
+    'https://snipply-cofounder-analytics.vercel.app',
+    'https://snipply-cofounder-snipply-founder.vercel.app',
     'http://localhost:5173',
     'http://localhost:3000',
     'http://localhost:7860'
