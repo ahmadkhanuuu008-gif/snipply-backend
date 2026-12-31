@@ -15,4 +15,11 @@ assert.notStrictEqual(xkiroLane('hook', env).key, xkiroLane('caption', env).key)
 assert.strictEqual(xkiroLane('clipping', env).lanes, 2);
 const sum = xkiroSummary(env);
 assert.strictEqual(sum.keys, 2); assert.ok(!JSON.stringify(sum).includes('k1'));
+// FREE_LLM_API_KEY is Ahmad's name for the 2nd key: lane 2, same as _2.
+const envFree = { XKIRO_API_KEY: 'k1', FREE_LLM_API_KEY: 'k2' };
+assert.deepStrictEqual(xkiroKeys(envFree), ['k1', 'k2']);
+assert.strictEqual(xkiroLane('caption', envFree).key, 'k2');
+assert.strictEqual(xkiroSummary(envFree).keys, 2);
+// Same value under both names dedupes to 2 keys, not 3.
+assert.strictEqual(xkiroKeys({ XKIRO_API_KEY: 'k1', FREE_LLM_API_KEY: 'k2', XKIRO_API_KEY_2: 'k2' }).length, 2);
 console.log('xkiroModels tests passed');

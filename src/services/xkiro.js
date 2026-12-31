@@ -59,12 +59,16 @@ function xkiroSummary(env = process.env) {
     limits: 'shared by all Snipply users on one key; image 20 free/day/account' };
 }
 function xkiroKeys(env = process.env) {
-  // XKIRO_API_KEY + XKIRO_API_KEY_2 (+ _3.._5) + comma list XKIRO_API_KEYS.
+  // XKIRO_API_KEY + FREE_LLM_API_KEY (Ahmad's name for the 2nd key, lane 2,
+  // same as XKIRO_API_KEY_2) + XKIRO_API_KEY_2.._5 + comma list XKIRO_API_KEYS.
+  // If FREE_LLM_API_KEY and XKIRO_API_KEY_2 hold the same value it dedupes
+  // to one lane; different values both work as separate lanes.
   // Ahmad's 2nd key carries its own large per-model quotas (~477M total
   // across Gemini/Qwen/Gemma/Llama/GPT-OSS/etc.), so keys are separate
   // lanes: parallel agents/models each use a DIFFERENT key lane instead
   // of every key firing on every job (that would burn quotas for nothing).
-  const numbered = [1,2,3,4,5].map((n) => env[n === 1 ? 'XKIRO_API_KEY' : `XKIRO_API_KEY_${n}`]);
+  const numbered = [env.XKIRO_API_KEY, env.FREE_LLM_API_KEY,
+    ...[2,3,4,5].map((n) => env[`XKIRO_API_KEY_${n}`])];
   const all = [...numbered, ...String(env.XKIRO_API_KEYS || '').split(',')]
     .map((k) => String(k || '').trim()).filter(Boolean);
   return [...new Set(all)];
