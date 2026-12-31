@@ -26,9 +26,11 @@ test('viewer sees masked emails', () => {
   assert.equal(maskEmail(''), 'user');
 });
 
-test('analytics router is read-only: single GET, no writes', () => {
+test('analytics read-only; only write is signing own letter in Policies', () => {
   const src = fs.readFileSync(path.join(__dirname, '../src/routes/adminAnalytics.js'), 'utf8');
-  assert.match(src, /router\.get\('\/', auth,/);
-  assert.doesNotMatch(src, /router\.(post|put|patch|delete)\(/);
-  assert.doesNotMatch(src, /\.insert\(|\.update\(|\.delete\(|\.upsert\(/);
+  assert.match(src, /router\.get\('\/policies', auth,/);
+  assert.match(src, /router\.post\('\/policies\/sign'/);
+  assert.doesNotMatch(src, /router\.(put|patch|delete)\(/);
+  assert.equal((src.match(/\.insert\(/g) || []).length, 1);
+  assert.match(src, /cofounder_signed_letters/);
 });

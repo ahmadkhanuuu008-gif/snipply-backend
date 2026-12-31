@@ -1,12 +1,9 @@
-// Co-founder analytics — READ-ONLY. Separate from the public site:
-// no navigation links to it, and this router exposes a single GET.
-// Ahmad (owner emails) sees full data. A co-founder friend added via
-// ANALYTICS_VIEWER_EMAILS (comma-separated, Railway env) sees the same
-// page view-only with user emails masked and no admin actions anywhere:
-// there is deliberately no POST/PUT/DELETE in this file, and viewer
-// emails are NOT added to any admin list (feature-request replies etc.
-// stay owner-only).
-const router = require('express').Router();
+// Co-founder analytics + Policies. Separate from the public site.
+// Ahmad (owner) sees full data. Co-founder viewer (ANALYTICS_VIEWER_EMAILS)
+// is view-only, masked emails, no admin rights anywhere. The only write
+// is signing the co-founder letter in Policies (own signature record).
+const express = require('express');
+const router = express.Router();
 const auth = require('../middleware/auth');
 const supabase = require('../config/supabase');
 
@@ -25,6 +22,16 @@ async function safe(promise, fallback) {
 
 const EMPTY = { data: [], count: null };
 
+const COFOUNDER_LETTER = [
+  'Snipply Co-founder Letter',
+  '',
+  'I agree to join Snipply as co-founder with Ahmad.',
+  'My access is view-only analytics and Policies. I have no admin rights.',
+  'I will not change, delete, reply to, or share Snipply user data, feature requests, or private analytics with anyone.',
+  'Ahmad is the owner and final decision maker for Snipply. Any ownership percentage is only as separately agreed in writing.',
+  'By signing below and pressing Verify, I confirm I read and agree to this letter.',
+].join('\n');
+
 router.get('/', auth, async (req, res) => {
   const role = roleFor(req.user?.email);
   if (!role) return res.status(403).json({ error: 'This page is private.' });
@@ -33,7 +40,7 @@ router.get('/', auth, async (req, res) => {
   const liveSince = new Date(now - 15 * 60 * 1000).toISOString();
   const daySince = new Date(now - 24 * 60 * 60 * 1000).toISOString();
 
-  const [users, videos, clips, requests, liveVideos, dayVideos] = await Promise.all([
+  const [users, videos, clips, requests, liveVideos, dayVideos, signedLetters] = await Promise.all([
     safe(supabase.from('users')
       .select('id,email,credits_used,credits_limit,clips_this_month,last_reset,created_at', { count: 'exact' })
       .order('created_at', { ascending: false }).limit(100), EMPTY),
@@ -50,6 +57,8 @@ router.get('/', auth, async (req, res) => {
       .gte('created_at', liveSince).order('created_at', { ascending: false }).limit(50), EMPTY),
     safe(supabase.from('videos').select('id', { count: 'exact', head: true })
       .gte('created_at', daySince), EMPTY),
+    safe(supabase.from('cofounder_signed_letters')
+      .select('id,email,name,signed_at').order('signed_at', { ascending: false }).limit(20), EMPTY),
   ]);
 
   // users.created_at may not exist on older rows/schema — retry without it.
@@ -71,6 +80,10 @@ router.get('/', auth, async (req, res) => {
 
   // Notifications = derived feed (no notifications table): newest first.
   const notifications = [
+    ...signedLetters.data.map((s) => ({
+      type: 'signed_letter', at: s.signed_at,
+      text: `ALERT: Co-founder letter signed by ${s.name || ''} (${showEmail(s.email)})`,
+    })),
     ...requests.data.slice(0, 20).map((r) => ({
       type: 'feature_request', at: r.created_at,
       text: `Feature request / bug: ${String(r.title || r.details || '').slice(0, 120)}`,
@@ -130,4 +143,53 @@ router.get('/', auth, async (req, res) => {
   });
 });
 
+// Policies: co-founder letter + signature. Only owner/viewer.
+router.get('/policies', auth, async (req, res) => {
+  const role = roleFor(req.user?.email);
+  if (!role) return res.status(403).json({ error: 'This page is private.' });
+  const signed = await safe(supabase.from('cofounder_signed_letters')
+    .select('id,email,name,letter,signature,signed_at')
+    .order('signed_at', { ascending: false }).limit(20), EMPTY);
+  res.set('Cache-Control', 'no-store');
+  res.json({ role, letter: COFOUNDER_LETTER, signed_letters: signed.data });
+});
+
+async function notifyAhmad(record) {
+  // Email Ahmad if a Brevo API key is configured in Railway; the saved
+  // record + Analytics ALERT notification always happen regardless.
+  const key = process.env.BREVO_API_KEY;
+  if (!key) return 'record_only_no_mail_key';
+  try {
+    const r = await fetch('https://api.brevo.com/v3/smtp/email', {
+      method: 'POST',
+      headers: { 'api-key': key, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        sender: { name: 'Snipply', email: 'snipplytools@gmail.com' },
+        to: [{ email: 'snipplytools@gmail.com' }],
+        subject: 'ALERT: Snipply co-founder letter signed',
+        textContent: `Co-founder letter signed by ${record.name || ''} (${record.email}) at ${record.signed_at}. View it in Policies: https://snipply-cofounder-analytics.vercel.app/`,
+      }),
+    });
+    return r.ok ? 'email_sent' : `email_failed_${r.status}`;
+  } catch { return 'email_failed'; }
+}
+
+router.post('/policies/sign', express.json({ limit: '1mb' }), auth, async (req, res) => {
+  const role = roleFor(req.user?.email);
+  if (!role) return res.status(403).json({ error: 'This page is private.' });
+  const name = String(req.body?.name || '').trim().slice(0, 100);
+  const signature = String(req.body?.signature || '');
+  if (!name) return res.status(400).json({ error: 'Write your full name first.' });
+  if (!signature.startsWith('data:image/png;base64,') || signature.length < 2000 || signature.length > 900000) {
+    return res.status(400).json({ error: 'Please sign in the signature pad first.' });
+  }
+  const { data, error } = await supabase.from('cofounder_signed_letters')
+    .insert({ email: String(req.user.email).toLowerCase(), name, letter: COFOUNDER_LETTER, signature })
+    .select('id,email,name,letter,signature,signed_at').single();
+  if (error) return res.status(500).json({ error: 'Could not save signed letter. Try again.' });
+  const notify = await notifyAhmad(data);
+  res.json({ ok: true, signed_letter: data, notify });
+});
+
 module.exports = router;
+module.exports.COFOUNDER_LETTER = COFOUNDER_LETTER;
