@@ -37,7 +37,7 @@ function validRedirect(uri) {
 
 // --- discovery (mounted at /.well-known/* and /oauth/*) ---
 const resourceMetadata = (req, res) => res.json({
-  resource: req.path.endsWith('/mcp/v1') ? `${BASE}/mcp/v1` : `${BASE}/mcp`,
+  resource: req.path.endsWith('/oauth-protected-resource/mcp') ? `${BASE}/mcp` : `${BASE}/mcp/v1`,
   authorization_servers: [BASE],
   scopes_supported: SCOPES,
   bearer_methods_supported: ['header'],

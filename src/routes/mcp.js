@@ -69,18 +69,34 @@ async function callTool(row, name, args = {}) {
 const hits = new Map();
 function rateLimited(id) { const now = Date.now(); const a = (hits.get(id) || []).filter((t) => now - t < 60000); if (a.length >= 60) return true; a.push(now); hits.set(id, a); return false; }
 
-router.get('/', (req, res) => res.json({
-  name: 'Snipply MCP', transport: 'Streamable HTTP (JSON-RPC 2.0)', endpoint: 'https://snipply-backend-production.up.railway.app/mcp',
-  connect: 'Paste this Connector URL into Claude/ChatGPT custom connectors and click Connect — sign in to Snipply, no token paste. OAuth discovery: https://snipply-backend-production.up.railway.app/.well-known/oauth-protected-resource', sign_in: 'Required (Snipply account)',
-  page: 'https://snipplytools.vercel.app/mcp', setup_command: 'Set up Snipply from https://snipplytools.vercel.app/mcp', setup_text: 'https://snipply-backend-production.up.railway.app/mcp/setup.txt', logo: 'https://snipplytools.vercel.app/favicon.svg', monthly_credits: 100, costs: K.COSTS, example: K.EXAMPLE,
-  tools: TOOLS.map((t) => ({ name: t.name, description: t.description })),
-}));
+// OAuth is required for the MCP transport itself (GET + POST, including
+// initialize). Answering initialize without auth made ChatGPT classify the
+// connector as "No sign-in required", then tools/call failed. Unauthenticated
+// requests get 401 + WWW-Authenticate pointing at the protected-resource
+// metadata so clients discover OAuth sign-in from the start (MCP auth spec).
+const RESOURCE_METADATA = 'https://snipply-backend-production.up.railway.app/.well-known/oauth-protected-resource/mcp/v1';
+function unauthorized(res, id = null) {
+  res.set('WWW-Authenticate', `Bearer resource_metadata="${RESOURCE_METADATA}", scope="mcp"`);
+  return res.status(401).json({ jsonrpc: '2.0', id, error: { code: -32001, message: 'Unauthorized: sign in to Snipply to connect (OAuth). Connector URL: https://snipply-backend-production.up.railway.app/mcp/v1', data: { sign_in: 'Required (Snipply account)', page: 'https://snipplytools.vercel.app/mcp', protected_resource_metadata: RESOURCE_METADATA } } });
+}
+async function authedRow(req) {
+  const raw = String(req.headers.authorization || '').replace(/^Bearer\s+/i, '') || req.headers['x-snipply-key'];
+  return raw ? K.byKey(raw) : null;
+}
+
+router.get('/', async (req, res) => {
+  const row = await authedRow(req).catch(() => null);
+  if (!row) return unauthorized(res);
+  // Authenticated but no server-initiated SSE stream: stateless JSON only.
+  res.set('Allow', 'POST');
+  return res.status(405).json({ jsonrpc: '2.0', id: null, error: { code: -32000, message: 'Method not allowed: POST JSON-RPC to this endpoint. Info: https://snipplytools.vercel.app/mcp' } });
+});
 
 
 const SETUP = `Set up Snipply (MCP) for this user. Do it yourself, step by step:
 
-1. Connector URL (Streamable HTTP): https://snipply-backend-production.up.railway.app/mcp
-2. Add it as a custom connector / MCP server named exactly "Snipply" (normal Snipply logo: https://snipplytools.vercel.app/favicon.svg). Sign-in required: OAuth discovery at https://snipply-backend-production.up.railway.app/.well-known/oauth-protected-resource — the user just signs in to their Snipply account and approves. No token paste.
+1. Connector URL (Streamable HTTP): https://snipply-backend-production.up.railway.app/mcp/v1
+2. Add it as a custom connector / MCP server named exactly "Snipply" (normal Snipply logo: https://snipplytools.vercel.app/favicon.svg). Sign-in required: OAuth discovery at https://snipply-backend-production.up.railway.app/.well-known/oauth-protected-resource/mcp/v1 — the user just signs in to their Snipply account and approves. No token paste.
 3. Only if your agent cannot do OAuth sign-in: ask the user for an MCP token from https://snipplytools.vercel.app/settings#mcp and use header Authorization: Bearer <token>. Never invent a token.
 4. Verify with snipply_usage and show the user their credits.
 5. Tools: snipply_ai_clipper (50 credits, 10 strong clips), snipply_add_captions (5/video), snipply_auto_edit (15), snipply_thumbnail (0, up to 173/day on user's own Cloudflare), snipply_reframe (1/clip), snipply_usage, snipply_refund_failed_render.
@@ -89,7 +105,7 @@ Human guide: https://snipplytools.vercel.app/mcp
 `;
 router.get('/setup.txt', (req, res) => res.type('text/plain').send(SETUP));
 router.get('/setup', (req, res) => res.type('text/plain').send(SETUP));
-router.get('/manifest.json', (req, res) => res.json({ name: 'Snipply', title: 'Snipply', logo: 'https://snipplytools.vercel.app/favicon.svg', icon: 'https://snipplytools.vercel.app/favicon.svg', mcp_url: 'https://snipply-backend-production.up.railway.app/mcp', transport: 'streamable-http', auth: { type: 'oauth', sign_in: 'Required (Snipply account)', protected_resource_metadata: 'https://snipply-backend-production.up.railway.app/.well-known/oauth-protected-resource', authorization_server: 'https://snipply-backend-production.up.railway.app' }, setup_command: 'Set up Snipply from https://snipplytools.vercel.app/mcp', setup_text: 'https://snipply-backend-production.up.railway.app/mcp/setup.txt', tools: TOOLS.map((t) => t.name), monthly_credits: 100, costs: K.COSTS }));
+router.get('/manifest.json', (req, res) => res.json({ name: 'Snipply', title: 'Snipply', logo: 'https://snipplytools.vercel.app/favicon.svg', icon: 'https://snipplytools.vercel.app/favicon.svg', mcp_url: 'https://snipply-backend-production.up.railway.app/mcp/v1', transport: 'streamable-http', auth: { type: 'oauth', sign_in: 'Required (Snipply account)', protected_resource_metadata: 'https://snipply-backend-production.up.railway.app/.well-known/oauth-protected-resource/mcp/v1', authorization_server: 'https://snipply-backend-production.up.railway.app' }, setup_command: 'Set up Snipply from https://snipplytools.vercel.app/mcp', setup_text: 'https://snipply-backend-production.up.railway.app/mcp/setup.txt', tools: TOOLS.map((t) => t.name), monthly_credits: 100, costs: K.COSTS }));
 
 router.post('/', async (req, res) => {
   const msg = req.body || {};
@@ -97,6 +113,9 @@ router.post('/', async (req, res) => {
   const reply = (result) => res.json({ jsonrpc: '2.0', id, result });
   const fail = (code, message) => res.json({ jsonrpc: '2.0', id, error: { code, message } });
   try {
+    const row = await authedRow(req);
+    if (!row) return unauthorized(res, id);
+    if (rateLimited(row.id)) return fail(-32002, 'Rate limit: 60 requests/minute');
     if (msg.method === 'initialize') return reply({
       protocolVersion: msg.params?.protocolVersion || '2025-03-26',
       capabilities: { tools: { listChanged: false } },
@@ -105,10 +124,6 @@ router.post('/', async (req, res) => {
     });
     if (msg.method === 'notifications/initialized' || msg.method === 'notifications/cancelled') return res.status(202).end();
     if (msg.method === 'ping') return reply({});
-    const raw = String(req.headers.authorization || '').replace(/^Bearer\s+/i, '') || req.headers['x-snipply-key'];
-    const row = await K.byKey(raw);
-    if (!row) { res.set('WWW-Authenticate', 'Bearer resource_metadata="https://snipply-backend-production.up.railway.app/.well-known/oauth-protected-resource"'); return res.status(401).json({ jsonrpc: '2.0', id, error: { code: -32001, message: 'Unauthorized: sign in to Snipply to connect (OAuth). Connector URL: https://snipply-backend-production.up.railway.app/mcp' } }); }
-    if (rateLimited(row.id)) return fail(-32002, 'Rate limit: 60 requests/minute');
     if (msg.method === 'tools/list') return reply({ tools: TOOLS.map(({ name, title, description, inputSchema }) => ({ name, title, description, inputSchema })) });
     if (msg.method === 'tools/call') return reply(await callTool(row, msg.params?.name, msg.params?.arguments || {}));
     return fail(-32601, `Method not found: ${msg.method}`);

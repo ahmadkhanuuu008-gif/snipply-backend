@@ -9,7 +9,10 @@ test('oauth discovery + endpoints wired', () => {
   for (const p of ['/.well-known/oauth-protected-resource', '/.well-known/oauth-authorization-server', '/oauth/register', '/oauth/authorize', '/oauth/approve', '/oauth/token']) assert.ok(s.includes(p), p);
   assert.match(s, /S256/); assert.match(s, /access_denied/);
   const i = fs.readFileSync('src/index.js', 'utf8'); assert.match(i, /routes\/oauth/);
-  const m = fs.readFileSync('src/routes/mcp.js', 'utf8'); assert.match(m, /WWW-Authenticate/); assert.match(m, /oauth-protected-resource/);
+  const m = fs.readFileSync('src/routes/mcp.js', 'utf8'); assert.match(m, /WWW-Authenticate/); assert.match(m, /oauth-protected-resource\/mcp\/v1/); assert.match(m, /scope="mcp"/);
+  // Auth must be checked before initialize, else ChatGPT sees no sign-in.
+  assert.ok(m.indexOf('authedRow(req)') < m.indexOf("msg.method === 'initialize'"), 'auth before initialize');
+  assert.match(s, /oauth-protected-resource\/mcp\/v1/);
 });
 
 test('signed client + pkce validation', () => {
