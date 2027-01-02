@@ -20,6 +20,7 @@ const { resolveAutoHook } = require('../services/autoHook');
 const { translateWhisperData } = require('../services/captionTranslate');
 const https = require('https');
 const { renderExtras } = require('../services/renderExtras');
+const { settingsWithJob, persistJob, errorInformation } = require('../services/jobRecord');
 
 const connection = {
   host: process.env.UPSTASH_REDIS_HOST,
@@ -53,6 +54,11 @@ function friendlyError(err) {
 async function processVideoJob(data) {
   const { videoId, userId, fileKey } = data;
   const tmpDir = path.join(require('os').tmpdir(), `snipply-${uuidv4()}`);
+  // Job record state for this run (unique job ID, retry counter, generated
+  // clip storage keys, error information) — persisted at every stage.
+  let jobSettings = data.settings || {};
+  let lastStage = 'queued';
+  const generatedClipKeys = [];
 
   try {
     fs.mkdirSync(tmpDir, { recursive: true });
@@ -62,10 +68,11 @@ async function processVideoJob(data) {
     try {
       const { data: row } = await supabase
         .from('videos')
-        .select('settings, youtube_url')
+        .select('settings, youtube_url, user_id, file_key')
         .eq('id', videoId)
         .single();
       settings = { ...(row?.settings || {}), ...(data.settings || {}) };
+      if (!data.fileKey && row?.file_key) data.fileKey = row.file_key;
       if (!data.youtubeUrl && row?.youtube_url) data.youtubeUrl = row.youtube_url;
     } catch {
       settings = data.settings || {};
@@ -88,9 +95,34 @@ async function processVideoJob(data) {
     const fallbackLength = LENGTH_SECONDS[String(settings.clipLength || '')]
       || (/^\d+$/.test(String(settings.clipLength || '')) ? Number(settings.clipLength) : 45);
 
-    const setStatus = async (status) => {
+    // Ensure the job record exists with every field before processing.
+    {
+      const built = settingsWithJob(settings, {
+        job_id: data.jobId || settings.job?.job_id,
+        user_id: userId,
+        original_video_storage_key: data.fileKey || fileKey || null,
+        processing_configuration: settings,
+        status: 'queued',
+        retry_counter: Number.isFinite(data.retryCounter)
+          ? data.retryCounter : settings.job?.retry_counter,
+        error_information: null,
+      });
+      settings = built.settings;
+      jobSettings = settings;
+      data.jobId = built.job.job_id;
+      data.retryCounter = built.job.retry_counter;
+    }
+    const setStatus = async (status, patch = {}) => {
+      lastStage = status;
       try {
-        await supabase.from('videos').update({ status }).eq('id', videoId);
+        const persisted = await persistJob(supabase, videoId, settings, {
+          status,
+          generated_clip_storage_keys: [...generatedClipKeys],
+          ...patch,
+        });
+        settings = persisted.settings;
+        jobSettings = settings;
+        if (persisted.error) throw persisted.error;
       } catch (err) {
         console.log(`[worker] status update to ${status} failed: ${err.message}`);
       }
@@ -408,6 +440,7 @@ async function processVideoJob(data) {
       }
       const { data: clip, error: clipErr } = insertResult;
       if (clipErr) throw new Error(`Clip DB insert failed: ${clipErr.message}`);
+      generatedClipKeys.push(clipFileName);
       clipMetadataById[clip.id] = meta;
       clipMetadataById[String(i)] = meta;
       createdClips.push(clip);
@@ -432,21 +465,30 @@ async function processVideoJob(data) {
       const { data: rowNow } = await supabase.from('videos').select('settings').eq('id', videoId).single();
       if (rowNow?.settings) currentSettings = rowNow.settings;
     } catch {}
-    await supabase
-      .from('videos')
-      .update({
-        status: 'completed', clips_count: createdClips.length, error: null,
-        settings: { ...currentSettings, clipMetadata: { ...(currentSettings.clipMetadata || {}), ...clipMetadataById } },
-      })
-      .eq('id', videoId);
+    const finalSettings = { ...currentSettings, job: settings.job,
+      clipMetadata: { ...(currentSettings.clipMetadata || {}), ...clipMetadataById } };
+    const done = await persistJob(supabase, videoId, finalSettings, {
+      status: 'completed',
+      generated_clip_storage_keys: [...generatedClipKeys],
+      error_information: null,
+    }, { clips_count: createdClips.length, error: null });
+    if (done.error) throw done.error;
 
-    console.log(`[worker] job ${videoId} done — ${createdClips.length} clips`);
-    return { success: true, clipsCreated: createdClips.length };
+    console.log(`[worker] job ${data.jobId} (video ${videoId}) done — ${createdClips.length} clips`);
+    return { success: true, jobId: data.jobId, retryCounter: data.retryCounter,
+      generatedClipStorageKeys: [...generatedClipKeys], clipsCreated: createdClips.length };
   } catch (err) {
     const errMsg = friendlyError(err);
-    console.error(`[worker] job ${videoId} FAILED:`, errMsg);
+    console.error(`[worker] job ${data.jobId || videoId} FAILED at ${lastStage}:`, errMsg);
     try {
-      await supabase.from('videos').update({ status: 'failed', error: errMsg.slice(0, 20000) }).eq('id', videoId);
+      await persistJob(supabase, videoId, jobSettings, {
+        job_id: data.jobId || undefined,
+        user_id: userId,
+        original_video_storage_key: data.fileKey || fileKey || null,
+        status: 'failed',
+        generated_clip_storage_keys: [...generatedClipKeys],
+        error_information: errorInformation(errMsg, lastStage, data.retryCounter),
+      }, { error: errMsg.slice(0, 20000) });
     } catch {}
     throw err;
   } finally {
@@ -459,7 +501,10 @@ async function processVideoJob(data) {
 // ── BullMQ worker (starts on require, same as a separate worker script) ───────
 let worker = null;
 if (connection.host && connection.password && process.env.REDIS_ENABLED === 'true') {
-  worker = new Worker('video-processing', async (job) => processVideoJob(job.data), {
+  worker = new Worker('video-processing', async (job) => processVideoJob({
+    ...job.data,
+    retryCounter: (Number.isFinite(job.data.retryCounter) ? job.data.retryCounter : 0) + (job.attemptsMade || 0),
+  }), {
     connection,
     concurrency: 1,
   });

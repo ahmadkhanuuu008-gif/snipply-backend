@@ -14,6 +14,7 @@ const run = promisify(execFile);
 const { RATIOS, LAYOUTS, CROPS, buildLayoutFilter } = require('../services/reframeLayout');
 const { trackFaces } = require('../services/reframe');
 const { getVideoInfo } = require('../services/ffmpeg');
+const crypto = require('crypto');
 
 const upload = multer({
   dest: path.join(os.tmpdir(), 'snipply-uploads'),
@@ -62,6 +63,11 @@ router.post('/', auth, turnstile, uploadSingle, async (req, res) => {
     res.setHeader('X-Reframe-Ratio', ratio);
     res.setHeader('X-Reframe-Layout', layout);
     res.setHeader('X-Reframe-Crop', crop);
+    // Synchronous render (streamed, not stored): unique job ID for tracing;
+    // original/generated storage keys are null because nothing is stored.
+    res.setHeader('X-Job-Id', crypto.randomUUID());
+    res.setHeader('X-Job-Status', 'completed');
+    res.setHeader('X-Job-Retry-Counter', '0');
     fs.createReadStream(outPath).pipe(res).on('close', () => {
       fs.rm(inPath, { force: true }, () => {}); fs.rm(outPath, { force: true }, () => {});
     });

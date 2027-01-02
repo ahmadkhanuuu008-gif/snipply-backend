@@ -73,6 +73,7 @@ function healthPayload() {
       xkiro: require('./services/xkiro').xkiroSummary(),
       storage: require('./services/storage').storageSummary(),
       model_routing: require('./services/modelRouting').routingSummary(),
+      job_fields: require('./services/jobRecord').jobSummary(),
       mediapipe_reframe: require('./services/reframe').mediaPipeStatus(),
     },
   };

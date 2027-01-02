@@ -1,4 +1,5 @@
 const { Queue } = require('bullmq');
+const crypto = require('crypto');
 
 const connection = {
   host: process.env.UPSTASH_REDIS_HOST,
@@ -23,9 +24,15 @@ try {
 }
 
 async function addVideoJob(data) {
+  // Every job carries its unique job ID + retry counter into the worker.
+  if (!data.jobId) data = { ...data, jobId: crypto.randomUUID() };
+  if (!Number.isFinite(data.retryCounter)) data = { ...data, retryCounter: 0 };
   if (videoQueue) {
     try {
       return await videoQueue.add('process-video', data, {
+        // BullMQ id includes the retry counter so a re-queue of the same
+        // job record never collides with the retained previous attempt.
+        jobId: `${data.jobId}:${data.retryCounter}`,
         attempts: 3,
         backoff: { type: 'exponential', delay: 10000 },
         removeOnComplete: 50,

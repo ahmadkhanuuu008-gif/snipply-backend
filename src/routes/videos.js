@@ -11,6 +11,7 @@ const { isStaleVideo, staleErrorMessage, canDeleteVideo, deletableStorageKeys } 
 const { getYouTubeVideoId } = require('../services/youtube');
 const { getYouTubeTitle } = require('../services/videoTitle');
 const { addVideoJob } = require('../services/queue');
+const { settingsWithJob, jobFromVideo, persistJob, errorInformation } = require('../services/jobRecord');
 const { v4: uuidv4 } = require('uuid');
 const multer = require('multer');
 const fs = require('fs');
@@ -37,7 +38,10 @@ async function markStaleIfNeeded(video) {
   if (!video || !isStaleVideo(video)) return video;
   const error = staleErrorMessage(video);
   try {
-    await supabase.from('videos').update({ status: 'failed', error }).eq('id', video.id);
+    await persistJob(supabase, video.id, video.settings || {}, {
+      user_id: video.user_id, original_video_storage_key: video.file_key || null,
+      status: 'failed', error_information: errorInformation(error, video.status, video.settings?.job?.retry_counter),
+    }, { error });
   } catch { /* marking is best-effort; still report the stale state */ }
   return { ...video, status: 'failed', error };
 }
@@ -47,12 +51,16 @@ router.get('/', auth, async (req, res) => {
   try {
     const { data: videos } = await supabase
       .from('videos')
-      .select('id, original_name, status, clips_count, error, youtube_url, file_key, created_at')
+      .select('id, user_id, original_name, status, clips_count, error, youtube_url, file_key, created_at, settings')
       .eq('user_id', req.user.id)
       .order('created_at', { ascending: false })
       .limit(25);
     const cleaned = [];
-    for (const video of videos || []) cleaned.push(await markStaleIfNeeded(video));
+    for (const video of videos || []) {
+      const fresh = await markStaleIfNeeded(video);
+      const { settings, ...rest } = fresh;
+      cleaned.push({ ...rest, job: jobFromVideo(fresh) });
+    }
     res.json(cleaned);
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -88,7 +96,7 @@ router.post('/from-clip', auth, async (req, res) => {
       .eq('id', clipId).eq('user_id', req.user.id).maybeSingle();
     if (!clip?.file_key) return res.status(404).json({ error: 'Clip not found' });
 
-    const settings = {
+    const { settings } = settingsWithJob({
       workflow: 'clips',
       sourceClipId: clip.id,
       clipMetadata: {
@@ -100,7 +108,12 @@ router.post('/from-clip', auth, async (req, res) => {
           tags: clip.tags || undefined,
         },
       },
-    };
+    }, {
+      user_id: req.user.id,
+      original_video_storage_key: clip.file_key,
+      processing_configuration: { workflow: 'clips', sourceClipId: clip.id },
+      status: 'draft',
+    });
     const { data: video, error } = await supabase.from('videos').insert({
       user_id: req.user.id,
       file_key: clip.file_key,
@@ -109,7 +122,7 @@ router.post('/from-clip', auth, async (req, res) => {
       settings,
     }).select().single();
     if (error) return res.status(500).json({ error: error.message });
-    res.json({ videoId: video.id, draft: true, sourceClipId: clip.id, title: video.original_name });
+    res.json({ videoId: video.id, jobId: settings.job.job_id, job: jobFromVideo({ ...video, settings }), draft: true, sourceClipId: clip.id, title: video.original_name });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
@@ -131,21 +144,26 @@ router.post('/upload-url', auth, turnstile, async (req, res) => {
     const fileKey = `uploads/${req.user.id}/${uuidv4()}-${(filename || 'video.mp4').replace(/[^a-zA-Z0-9._-]/g, '_')}`;
     const uploadUrl = await getPresignedUploadUrl(fileKey, contentType || 'video/mp4');
 
-    // Create video record in DB
+    // Create video record in DB (with its job record)
+    const { settings: draftSettings } = settingsWithJob({}, {
+      user_id: req.user.id, original_video_storage_key: fileKey,
+      processing_configuration: { workflow: 'clips' }, status: 'draft',
+    });
     const { data: video, error: insertErr } = await supabase
       .from('videos')
       .insert({
         user_id: req.user.id,
         file_key: fileKey,
         original_name: filename || 'Uploaded video',
-        status: 'draft'
+        status: 'draft',
+        settings: draftSettings
       })
       .select()
       .single();
 
     if (insertErr) return res.status(500).json({ error: insertErr.message });
 
-    res.json({ uploadUrl, videoId: video.id, fileKey });
+    res.json({ uploadUrl, videoId: video.id, jobId: draftSettings.job.job_id, job: jobFromVideo({ ...video, settings: draftSettings }), fileKey });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
@@ -258,14 +276,20 @@ router.post('/youtube', auth, turnstile, usageLimit, async (req, res) => {
     const userId = req.user.id;
     const title = await getYouTubeTitle(url);
 
-    // Create video record in DB
+    // Create video record in DB (with its job record)
+    const { settings: ytSettings } = settingsWithJob({}, {
+      user_id: userId, original_video_storage_key: `youtube/${userId}/${videoId}`,
+      processing_configuration: { workflow: 'clips', source: 'youtube', youtubeUrl: url },
+      status: draft ? 'draft' : 'queued',
+    });
     const { data: video, error } = await supabase
       .from('videos')
       .insert({
         user_id: userId,
         file_key: `youtube/${userId}/${videoId}`,
         original_name: title,
-        status: draft ? 'draft' : 'pending',
+        status: draft ? 'draft' : 'queued',
+        settings: ytSettings,
         youtube_url: url,
         youtube_id: videoId,
         source: 'youtube',
@@ -280,26 +304,26 @@ router.post('/youtube', auth, turnstile, usageLimit, async (req, res) => {
 
     // Draft mode: just return the record so the user can review Clip Settings
     if (draft) {
-      return res.json({ videoId: video.id, title, draft: true });
+      return res.json({ videoId: video.id, jobId: ytSettings.job.job_id, job: jobFromVideo({ ...video, settings: ytSettings }), title, draft: true });
     }
 
-    // Queue processing (falls back to inline processing if Redis is down)
+    // Queue processing (falls back to inline processing if Redis is down).
+    // Status is already 'queued' from the insert, so an inline worker's
+    // status updates cannot be overwritten by a later queued write.
     await addVideoJob({
+      jobId: ytSettings.job.job_id,
+      retryCounter: ytSettings.job.retry_counter,
       videoId: video.id,
       userId: userId,
       fileKey: video.file_key,
       youtubeUrl: url
     });
 
-    // Update video status
-    await supabase
-      .from('videos')
-      .update({ status: 'queued' })
-      .eq('id', video.id);
-
     res.json({
       message: 'Video queued for processing! Clips usually take 2-5 minutes.',
       videoId: video.id,
+      jobId: ytSettings.job.job_id,
+      job: jobFromVideo({ ...video, settings: ytSettings }),
       title
     });
   } catch (err) {
@@ -343,22 +367,30 @@ router.post('/:videoId/process', auth, turnstile, usageLimit, async (req, res) =
     if (!validated.ok) {
       return res.status(400).json({ error: validated.errors.join('; '), errors: validated.errors });
     }
-    const savedSettings = { ...(video.settings || {}), ...validated.settings };
-    const { error: saveErr } = await supabase
-      .from('videos')
-      .update({ settings: savedSettings })
-      .eq('id', videoId);
+    const mergedSettings = { ...(video.settings || {}), ...validated.settings };
+    // Job record: stable unique job ID, retry counter +1 when re-processing
+    // after a finished/failed run, config = the exact validated settings.
+    const isRetry = ['failed', 'completed'].includes(video.status);
+    const { settings: savedSettings, job } = settingsWithJob(mergedSettings, {
+      user_id: req.user.id,
+      original_video_storage_key: video.file_key || null,
+      processing_configuration: validated.settings,
+      status: 'queued',
+      incrementRetry: isRetry,
+      generated_clip_storage_keys: isRetry ? [] : undefined,
+      error_information: null,
+    });
+    // Mark queued (with the job record) before starting the worker so an
+    // inline worker cannot be overwritten by a later status update.
+    const { error: saveErr } = await persistJob(supabase, videoId, savedSettings, {
+      status: 'queued', error_information: null,
+    }, { error: null });
     if (saveErr) return res.status(500).json({ error: saveErr.message });
-
-    // Mark queued before starting the worker so an inline worker cannot be
-    // overwritten by a later status update.
-    await supabase
-      .from('videos')
-      .update({ status: 'queued' })
-      .eq('id', videoId);
 
     try {
       await addVideoJob({
+        jobId: job.job_id,
+        retryCounter: job.retry_counter,
         videoId: video.id,
         userId: req.user.id,
         fileKey: video.file_key,
@@ -366,11 +398,14 @@ router.post('/:videoId/process', auth, turnstile, usageLimit, async (req, res) =
         settings: savedSettings
       });
     } catch (err) {
-      await supabase.from('videos').update({ status: 'failed', error: err.message }).eq('id', videoId);
+      await persistJob(supabase, videoId, savedSettings, {
+        status: 'failed',
+        error_information: errorInformation(err, 'queued', job.retry_counter),
+      }, { error: err.message });
       throw err;
     }
 
-    res.json({ message: 'Video queued for processing', videoId });
+    res.json({ message: 'Video queued for processing', videoId, jobId: job.job_id, job });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
@@ -381,7 +416,7 @@ router.get('/:videoId/status', auth, async (req, res) => {
   try {
     const { data: video } = await supabase
       .from('videos')
-      .select('id, status, error, clips_count, original_name, created_at, settings, youtube_url, file_key')
+      .select('id, user_id, status, error, clips_count, original_name, created_at, settings, youtube_url, file_key')
       .eq('id', req.params.videoId)
       .eq('user_id', req.user.id)
       .single();
@@ -398,8 +433,12 @@ router.get('/:videoId/status', auth, async (req, res) => {
       // null when the upload was split across part objects (nothing to sign)
       try { sourceUrl = await getVideoSourceUrl(video.file_key); } catch {}
     }
-    const { file_key, ...result } = video;
-    res.json({ ...result, sourceUrl, progress: clipProgress(video.status) });
+    const { data: clipRows } = await supabase.from('clips').select('file_key')
+      .eq('video_id', video.id).eq('user_id', req.user.id)
+      .order('created_at', { ascending: true });
+    const { file_key, settings, ...result } = video;
+    res.json({ ...result, job: jobFromVideo(video, clipRows || []),
+      sourceUrl, progress: clipProgress(video.status) });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }

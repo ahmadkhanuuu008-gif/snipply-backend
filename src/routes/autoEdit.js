@@ -18,6 +18,7 @@ const { wordsFromSegments } = require('../services/captions');
 const { enrichClipMetadata } = require('../services/clipMetadata');
 const { resolveAnyBangerStyle } = require('../services/captionBanger');
 const { translateWhisperData, CAPTION_LANGUAGES } = require('../services/captionTranslate');
+const { settingsWithJob, jobFromVideo, persistJob, errorInformation } = require('../services/jobRecord');
 // Sanitize caption customize overrides (null/absent = exact style).
 function pickCustomize(v) {
   if (!v || typeof v !== 'object') return {};
@@ -68,7 +69,20 @@ async function download(url, dest) {
 }
 
 async function processAutoEdit(video, userId, exportSize, captionStyle = 'Blueberry', customize = {}, motionGraphics = true, browserTranscript = null) {
-  const setStatus = (status, extra = {}) => supabase.from('videos').update({ status, ...extra }).eq('id', video.id);
+  // Job record for this run; every status write carries it.
+  let jobSettings = video.settings || {};
+  let lastStage = 'queued';
+  const generatedClipKeys = [];
+  const setStatus = async (status, extra = {}) => {
+    lastStage = status;
+    const { settings: extraSettings, ...rest } = extra;
+    const base = extraSettings ? { ...jobSettings, ...extraSettings } : jobSettings;
+    const persisted = await persistJob(supabase, video.id, base, {
+      status, generated_clip_storage_keys: [...generatedClipKeys],
+    }, rest);
+    jobSettings = persisted.settings;
+    return persisted;
+  };
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'snipply-autoedit-'));
   try {
     await setStatus('uploading');
@@ -136,13 +150,20 @@ async function processAutoEdit(video, userId, exportSize, captionStyle = 'Bluebe
       insertResult = await supabase.from('clips').insert(clipRow).select().single();
     }
     if (insertResult.error) throw new Error(insertResult.error.message);
+    generatedClipKeys.push(fileKey);
     const clipId = insertResult.data?.id;
     await require('../services/credits').burnCredits(userId, require('../services/credits').CREDIT_COSTS.autoEdit);
     await setStatus('completed', { clips_count: 1, error: null,
       settings: { ...(video.settings || {}), workflow: 'auto-edit', autoEditStyle: captionStyle, exportSize,
         clipMetadata: { ...(video.settings?.clipMetadata || {}), ...(clipId ? { [clipId]: meta } : {}), 0: meta } } });
   } catch (err) {
-    await setStatus('failed', { error: err.message });
+    try {
+      await persistJob(supabase, video.id, jobSettings, {
+        status: 'failed',
+        generated_clip_storage_keys: [...generatedClipKeys],
+        error_information: errorInformation(err, lastStage, jobSettings.job?.retry_counter),
+      }, { error: err.message });
+    } catch {}
     throw err;
   } finally {
     try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch {}
@@ -161,17 +182,25 @@ router.post('/:videoId/process', auth, turnstile, usageLimit(3), async (req, res
     if (!video || !video.file_key) return res.status(404).json({ error: 'Uploaded video not found' });
     const active = ['queued', 'processing', 'uploading', 'transcribing', 'finding_moments', 'cutting_clips', 'adding_captions', 'finishing'];
     if (active.includes(video.status)) return res.status(409).json({ error: 'This video is already being edited' });
-    await supabase.from('videos').update({ status: 'queued',
-      settings: { ...(video.settings || {}), workflow: 'auto-edit', autoEditStyle: captionStyle, exportSize } }).eq('id', video.id);
-    enqueue(() => processAutoEdit(video, req.user.id, exportSize, captionStyle, customize, motionGraphics, req.body?.browserTranscript || null));
-    res.json({ message: 'Auto Edit started', videoId: video.id, queued: queue.length });
+    const isRetry = ['failed', 'completed'].includes(video.status);
+    const config = { workflow: 'auto-edit', autoEditStyle: captionStyle, exportSize, customize, motionGraphics };
+    const { settings: queuedSettings, job } = settingsWithJob(
+      { ...(video.settings || {}), workflow: 'auto-edit', autoEditStyle: captionStyle, exportSize },
+      { user_id: req.user.id, original_video_storage_key: video.file_key,
+        processing_configuration: config, status: 'queued', incrementRetry: isRetry,
+        generated_clip_storage_keys: isRetry ? [] : undefined, error_information: null });
+    const { error: queueErr } = await persistJob(supabase, video.id, queuedSettings,
+      { status: 'queued', error_information: null }, { error: null });
+    if (queueErr) return res.status(500).json({ error: queueErr.message });
+    enqueue(() => processAutoEdit({ ...video, settings: queuedSettings }, req.user.id, exportSize, captionStyle, customize, motionGraphics, req.body?.browserTranscript || null));
+    res.json({ message: 'Auto Edit started', videoId: video.id, jobId: job.job_id, job, queued: queue.length });
   } catch (err) { res.status(500).json({ error: err.message }); }
 });
 
 router.get('/:videoId/status', auth, async (req, res) => {
   try {
     const { data: video } = await supabase.from('videos')
-      .select('id, status, error, clips_count, original_name, created_at, settings')
+      .select('id, user_id, status, error, clips_count, original_name, created_at, settings, file_key')
       .eq('id', req.params.videoId).eq('user_id', req.user.id).single();
     if (!video) return res.status(404).json({ error: 'Video not found' });
     const { clipProgress } = require('../services/clipProgress');
@@ -182,8 +211,12 @@ router.get('/:videoId/status', auth, async (req, res) => {
         .order('created_at', { ascending: false }).limit(1);
       if (clips && clips[0]) { try { downloadUrl = await getSignedUrl(clips[0].file_key, 6 * 24 * 3600); } catch {} }
     }
-    const { settings, ...rest } = video;
-    res.json({ ...rest, progress: clipProgress(video.status), downloadUrl,
+    const { data: clipRows } = await supabase.from('clips').select('file_key')
+      .eq('video_id', video.id).eq('user_id', req.user.id)
+      .order('created_at', { ascending: true });
+    const { settings, file_key, ...rest } = video;
+    res.json({ ...rest, job: jobFromVideo(video, clipRows || []),
+      progress: clipProgress(video.status), downloadUrl,
       words: settings?.autoEditWords || null,
       agents: settings?.autoEditAgents || null,
       duration: settings?.autoEditDuration || null });
