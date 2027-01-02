@@ -159,6 +159,9 @@ async function processVideoJob(data) {
       transcript = transcription?.text
         || (transcription?.segments || []).map((seg) => seg.text || '').join(' ').trim()
         || (transcription?.words || []).map((w) => w.word).join(' ');
+      // Subtitle correction (text only; Browser Whisper word timestamps
+      // untouched, so burned captions stay in sync).
+      transcript = require('../services/modelRouting').correctSubtitleText(transcript);
       console.log(`[worker] transcript len=${transcript.length} words=${(transcription?.words || []).length}`);
     } catch (err) {
       if (captionsEnabled) {

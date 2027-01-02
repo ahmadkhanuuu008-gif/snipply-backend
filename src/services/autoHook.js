@@ -1,4 +1,4 @@
-// Auto hook: generate a viral hook / headline for a clip with Groq ($0).
+// Auto hook: viral hook / headline via Creative LLM lane (viralHook), Groq fallback ($0).
 // Same pattern as src/services/groqMoments.js (groq-sdk, GROQ_API_KEY).
 
 let client = null;
@@ -25,7 +25,7 @@ async function generateHookText(transcript, type = 'viral') {
   try {
     const { xkiroJob, parseJson, xkiroKeys } = require('./xkiro');
     if (xkiroKeys().length) {
-      const { out } = await xkiroJob('title', [{ role: 'user', content: promptText }],
+      const { out } = await xkiroJob('viralHook', [{ role: 'user', content: promptText }],
         { timeoutMs: 10000, validate: (raw) => {
           const h = String(parseJson(raw).hook || '').replace(/["#]/g, '').trim().slice(0, 90);
           return h || null;

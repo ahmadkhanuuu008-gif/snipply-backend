@@ -71,6 +71,7 @@ function healthPayload() {
       // Auto Edit agent pool: providers + key counts per agent, never values.
       autoedit_agents: require('./services/autoEditAgents').agentPoolSummary(),
       xkiro: require('./services/xkiro').xkiroSummary(),
+      model_routing: require('./services/modelRouting').routingSummary(),
       mediapipe_reframe: require('./services/reframe').mediaPipeStatus(),
     },
   };

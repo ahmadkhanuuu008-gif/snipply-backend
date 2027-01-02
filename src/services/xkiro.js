@@ -36,6 +36,21 @@ const JOB_MODELS = {
   hinglish: { primary: ['qwen/qwen3.7-plus:free'], fallback: ['qwen/qwen3.5-plus:free'] },
   thumbnailPrompt: { primary: ['sensenova/sensenova-6.8-flash-lite'], fallback: ['qwen/qwen3-vl-plus:free'] },
   title: { primary: ['openai/gpt-5.6-luna:free'], fallback: ['qwen/qwen3.7-flash:free'] },
+  // Ahmad's model-routing list (2027-01-02) — existing free models only.
+  clipTitle: { primary: ['qwen/qwen3.7-flash:free'], fallback: ['sensenova/sensenova-6.8-flash-lite'] },
+  viralHook: { primary: ['openai/gpt-6-luna:free'], fallback: ['qwen/qwen3.7-flash:free'] },
+  socialCaption: { primary: ['qwen/qwen3.7-flash:free'], fallback: ['sensenova/sensenova-6.8-flash-lite'] },
+  hashtags: { primary: ['sensenova/sensenova-6.8-flash-lite'], fallback: ['qwen/qwen3.7-flash:free'] },
+  descriptions: { primary: ['qwen/qwen3.7-flash:free'], fallback: ['sensenova/sensenova-6.8-flash-lite'] },
+  categorization: { primary: ['sensenova/sensenova-6.8-flash-lite'], fallback: ['qwen/qwen3.7-flash:free'] },
+  summarization: { primary: ['qwen/qwen3.7-flash:free'], fallback: ['sensenova/sensenova-6.8-flash-lite'] },
+  timestamp: { primary: ['openai/gpt-6.1-terra:free', 'qwen/qwen3.8-max:free'],
+    fallback: ['openai/gpt-5.6-terra:free', 'qwen/qwen3.7-max:free'] },
+  videoUnderstanding: { primary: ['qwen/qwen3-vl-plus:free'], fallback: ['qwen/qwen3.7-plus:free'] },
+  subtitleCorrection: { primary: ['qwen/qwen3.7-plus:free'], fallback: ['qwen/qwen3.5-plus:free'] },
+  chatbot: { primary: ['qwen/qwen3.7-flash:free'], fallback: ['sensenova/sensenova-6.8-flash-lite'] },
+  moderation: { primary: ['sensenova/sensenova-6.8-flash-lite'], fallback: ['qwen/qwen3.7-flash:free'] },
+  thumbnailText: { primary: ['openai/gpt-5.6-luna:free'], fallback: ['qwen/qwen3.7-flash:free'] },
 };
 const MODEL_EXPIRY = {
   'openai/gpt-6.1-terra:free': EXP.jan3, 'openai/gpt-6-luna:free': EXP.jan3,
@@ -75,11 +90,11 @@ function xkiroKeys(env = process.env) {
 }
 /** One key lane per job/agent (stable), so parallel agents spread across
  *  keys and their separate quotas instead of doubling every call. */
+const JOB_ORDER = ['clipping','hook','caption','motion','qc','cut','translate','hinglish','thumbnailPrompt','title','image','tts','clipTitle','viralHook','socialCaption','hashtags','descriptions','categorization','summarization','timestamp','videoUnderstanding','subtitleCorrection','chatbot','moderation','thumbnailText'];
 function xkiroLane(job, env = process.env) {
   const keys = xkiroKeys(env);
   if (!keys.length) return null;
-  const order = ['clipping','hook','caption','motion','qc','cut','translate','hinglish','thumbnailPrompt','title','image','tts'];
-  const i = Math.max(0, order.indexOf(job));
+  const i = Math.max(0, JOB_ORDER.indexOf(job));
   return { key: keys[i % keys.length], lane: (i % keys.length) + 1, lanes: keys.length };
 }
 async function xkiroChat(apiKey, model, messages, timeoutMs = 10000) {
@@ -106,7 +121,7 @@ async function xkiroJob(job, messages, { timeoutMs = 12000, validate = (t) => t,
   const { primary, fallback } = jobModels(job);
   const primaries = env.XKIRO_MODEL ? [...new Set([env.XKIRO_MODEL, ...primary])] : primary;
   const attempt = (models) => Promise.any(models.map(async (model, mi) => {
-    const key = keys[(Math.max(0, ['clipping','hook','caption','motion','qc','cut','translate','hinglish','thumbnailPrompt','title'].indexOf(job)) + mi) % keys.length];
+    const key = keys[(Math.max(0, JOB_ORDER.indexOf(job)) + mi) % keys.length];
     const raw = await xkiroChat(key, model, messages, timeoutMs);
     const out = validate(raw, model);
     if (out == null || out === false) throw new Error(`Xkiro ${model} invalid output`);
@@ -123,7 +138,8 @@ const parseJson = (raw) => {
 async function findViralMomentsXkiro(transcript, duration, settings = {}) {
   const { buildPrompt, validateClips } = require('./clipSelection');
   const prompt = buildPrompt(transcript, duration, settings);
-  const { out, model } = await xkiroJob('clipping', [{ role: 'user', content: prompt }],
+  // Timestamp selection = Reasoning LLM lane (Very high priority).
+  const { out, model } = await xkiroJob('timestamp', [{ role: 'user', content: prompt }],
     { timeoutMs: 20000, validate: (raw) => validateClips(parseJson(raw), duration, settings, transcript) });
   return { ...out, model };
 }

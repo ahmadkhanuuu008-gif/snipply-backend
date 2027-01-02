@@ -118,7 +118,7 @@ test('metadata enrichment merges agent output, failure keeps fallback', async ()
   const clips = [{ start: 0, end: 30, title: 'Raw title', score: 77 }];
   const enriched = await enrichClipMetadata(clips, ['some spoken words about focus'], {
     xkiroJobImpl: async (job, messages, { validate }) => {
-      assert.equal(job, 'title');
+      assert.equal(job, 'clipTitle');
       const out = validate(JSON.stringify({ clips: [{
         title: 'Agent title', score: 83, description: 'Agent description.',
         hashtags: ['#focus', '#shorts'], tags: ['focus', 'habits'],

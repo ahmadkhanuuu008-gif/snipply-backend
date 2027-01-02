@@ -84,14 +84,24 @@ function fallbackMetadata(clip = {}, transcriptSnippet = '') {
   }
 
   const scoreNum = Number(clip.score ?? clip.virality_score ?? clip.viralityScore);
+  const routing = require('./modelRouting');
+  const category = cleanText(clip.category, 60) || routing.categorizeContent(`${title} ${reason} ${snippet}`);
+  const summary = cleanText(clip.summary, 300) || routing.summarizeFallback(snippet || description);
   return {
     title,
+    category,
+    summary,
+    socialCaption: cleanText(clip.socialCaption, 400)
+      || routing.socialCaptionFallback({ title, description, hashtags }),
+    thumbnailText: cleanText(clip.thumbnailText, 40) || routing.thumbnailTextFallback(title),
+    moderation: routing.moderateText(`${title} ${description} ${snippet}`),
     // Assessed score wins; otherwise signal-based score that varies per clip
     // (never a constant 50/70 for every clip).
     score: Number.isFinite(scoreNum) && scoreNum > 0 ? Math.max(1, Math.min(100, Math.round(scoreNum))) : signalScore(clip, snippet),
     description,
     hashtags,
     tags,
+    hook: cleanText(clip.hook, 90) || undefined,
   };
 }
 
@@ -128,11 +138,16 @@ function sanitizeMetadata(raw = {}) {
   if (hashtags.length) out.hashtags = hashtags;
   const tags = sanitizeTags(raw.tags);
   if (tags.length) out.tags = tags;
+  if (cleanText(raw.category, 60)) out.category = cleanText(raw.category, 60);
+  if (cleanText(raw.summary, 300)) out.summary = cleanText(raw.summary, 300);
+  if (cleanText(raw.socialCaption, 400)) out.socialCaption = cleanText(raw.socialCaption, 400);
+  if (cleanText(raw.thumbnailText, 40)) out.thumbnailText = cleanText(raw.thumbnailText, 40);
+  if (cleanText(raw.hook, 90)) out.hook = cleanText(raw.hook, 90);
   return out;
 }
 
 /**
- * One metadata-agent call (xkiroJob 'title' lane) enriching every clip.
+ * One metadata-agent call (xkiroJob 'clipTitle' Fast LLM lane) enriching every clip.
  * Returns clips with metadata merged; on ANY failure returns the
  * deterministic-fallback clips unchanged. Never throws.
  * snippets: array of transcript text per clip (same order).
@@ -148,7 +163,7 @@ async function enrichClipMetadata(clips, snippets = [], { xkiroJobImpl } = {}) {
     const { parseJson } = require('./xkiro');
     const prompt = [
       'You are the metadata agent for short-form clips. For EACH clip below return publish-ready metadata.',
-      'Return ONLY JSON: {"clips":[{"title":"...","score":0,"description":"...","hashtags":["#tag"],"tags":["tag"]}]}',
+      'Return ONLY JSON: {"clips":[{"title":"...","score":0,"description":"...","hashtags":["#tag"],"tags":["tag"],"hook":"max 7 words","socialCaption":"ready to post caption","category":"one category","summary":"one sentence","thumbnailText":"2-4 WORDS"}]}',
       'Same order and same count as input. Title <= 80 chars, hooky, no clickbait lies.',
       'Score 0-100 = honest virality estimate. Description 1-2 sentences. 5-8 hashtags, 6-12 tags.',
       'Base everything only on the given title/reason/transcript — never invent facts.',
@@ -157,7 +172,8 @@ async function enrichClipMetadata(clips, snippets = [], { xkiroJobImpl } = {}) {
         transcript: cleanText(snippets[i], 600),
       }))),
     ].join('\n');
-    const { out } = await job('title', [{ role: 'user', content: prompt }], {
+    // Ahmad routing: clip title/description/hashtags = Fast LLM lane.
+    const { out } = await job('clipTitle', [{ role: 'user', content: prompt }], {
       timeoutMs: 15000,
       validate: (raw) => {
         const parsed = parseJson(raw);
@@ -196,6 +212,11 @@ function mergeClipMetadata(clip, stored) {
     description,
     hashtags,
     tags,
+    category: clip.category || meta.category || null,
+    summary: clip.summary || meta.summary || null,
+    socialCaption: clip.socialCaption || meta.socialCaption || null,
+    thumbnailText: clip.thumbnailText || meta.thumbnailText || null,
+    hook: clip.hook || meta.hook || null,
   };
 }
 

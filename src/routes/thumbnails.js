@@ -143,6 +143,19 @@ router.post('/generate', auth, async (req, res) => {
       if (!magicOk || faceBuf.length < 1000) return res.status(400).json({ error: 'That face photo could not be read. Upload a JPG or PNG photo of your face.' });
     }
     const width = vertical ? 576 : 1024; const height = vertical ? 1024 : 576;
+    // Thumbnail text (Creative LLM lane): only spend AI when the user gave
+    // no title; deterministic fallback always returns usable 2-4 words.
+    let suggestedTitleText = title
+      ? require('../services/modelRouting').thumbnailTextFallback(title) : '';
+    if (!title) {
+      const ai = await require('../services/modelRouting').routedJob('thumbnailText',
+        `Write 2-4 huge readable thumbnail words for this video idea. Return ONLY JSON: {"text":"..."}\nIDEA: ${prompt}`,
+        { timeoutMs: 8000, validate: (raw) => {
+          const t = String(require('../services/xkiro').parseJson(raw).text || '').trim().slice(0, 40);
+          return t || null;
+        } }).catch(() => null);
+      suggestedTitleText = ai || require('../services/modelRouting').thumbnailTextFallback(prompt);
+    }
     const quotaError = () => res.status(429).json({ error: 'Your free Cloudflare limit for today is finished (10,000 Neurons/day, about 130 thumbnails, fewer with a face photo). It resets at 00:00 UTC.' });
 
     if (faceBuf) {
@@ -162,7 +175,7 @@ router.post('/generate', auth, async (req, res) => {
       const body = cf ? await cf.json().catch(() => null) : null;
       const img = body?.result?.image;
       if (cf?.ok && img) {
-        return res.json({ image: `data:image/jpeg;base64,${img}`, model: FACE_MODEL, faceMode: 'ai', source: creds.source, ratio: vertical ? '9:16' : '16:9', style });
+        return res.json({ image: `data:image/jpeg;base64,${img}`, model: FACE_MODEL, faceMode: 'ai', source: creds.source, ratio: vertical ? '9:16' : '16:9', style, suggestedTitleText });
       }
       const msg = body?.errors?.[0]?.message || '';
       if (/quota|neuron|limit|exceeded/i.test(msg) || cf?.status === 429) return quotaError();
@@ -190,7 +203,7 @@ router.post('/generate', auth, async (req, res) => {
       if (quota) return quotaError();
       return res.status(502).json({ error: 'Cloudflare could not generate that image. Check your token has Workers AI permission, then try again.' });
     }
-    res.json({ image: `data:image/jpeg;base64,${body.result.image}`, model: MODEL, faceMode: faceBuf ? 'composite-fallback' : 'none', source: creds.source, ratio: vertical ? '9:16' : '16:9', style });
+    res.json({ image: `data:image/jpeg;base64,${body.result.image}`, model: MODEL, faceMode: faceBuf ? 'composite-fallback' : 'none', source: creds.source, ratio: vertical ? '9:16' : '16:9', style, suggestedTitleText });
   } catch { res.status(500).json({ error: 'Thumbnail generation failed. Try again.' }); }
 });
 
