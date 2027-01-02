@@ -1,6 +1,7 @@
 const router = require('express').Router();
 const auth = require('../middleware/auth');
 const supabase = require('../config/supabase');
+const { balanceOf } = require('../services/credits');
 
 // Auth is handled by Supabase on the frontend.
 // Server-side account utilities:
@@ -9,7 +10,7 @@ const supabase = require('../config/supabase');
 router.get('/me', auth, async (req, res) => {
   const { data: profile } = await supabase
     .from('users')
-    .select('id, email, plan, credits_used, credits_limit, clips_this_month, created_at')
+    .select('id, email, plan, credits_used, credits_limit, clips_this_month, created_at, last_reset, referral_bonus_credits, referral_bonus_month')
     .eq('id', req.user.id)
     .single();
   res.json({
@@ -20,7 +21,7 @@ router.get('/me', auth, async (req, res) => {
       avatar_url: req.user.user_metadata?.avatar_url || null,
       provider: req.user.app_metadata?.provider || 'email',
     },
-    profile: profile || null,
+    profile: profile ? { ...profile, credits_limit: balanceOf(profile).limit, credits_used: balanceOf(profile).used, credits_balance: balanceOf(profile).balance } : null,
   });
 });
 

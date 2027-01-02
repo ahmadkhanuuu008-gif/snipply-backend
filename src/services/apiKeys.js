@@ -1,8 +1,8 @@
 const crypto=require('crypto');
 const supabase=require('../config/supabase');
-const MONTHLY=100, THUMB_DAILY=173;
+const MONTHLY=100, THUMB_DAILY=130;
 const COSTS={clipper:50,captions:5,'auto-edit':15,reframe:1,thumbnail:0};
-const EXAMPLE='100 credits/month example: 1 AI Clipper run making 10 strong clips (50) + Add Captions on 5 separate videos, not clipped shorts (5x5=25) + 1 Auto Edit (15) + Reframe 10 clips (10x1=10) = 100. Thumbnails: 0 credits, up to 173/day only if Cloudflare is set up in your Snipply account (your own Cloudflare).';
+const EXAMPLE='100 credits/month example: 1 AI Clipper run making 10 strong clips (50) + Add Captions on 5 separate videos, not clipped shorts (5x5=25) + 1 Auto Edit (15) + Reframe 10 clips (10x1=10) = 100. Thumbnails: 0 credits, up to 130/day only if Cloudflare is set up in your Snipply account (your own Cloudflare).';
 const month=()=>new Date().toISOString().slice(0,7), day=()=>new Date().toISOString().slice(0,10);
 const hash=k=>crypto.createHash('sha256').update(k).digest('hex');
 function cycle(row){const start=new Date(row.cycle_start||row.created_at||Date.now());const now=new Date();let cur=new Date(Date.UTC(now.getUTCFullYear(),now.getUTCMonth(),Math.min(start.getUTCDate(),28)));if(cur>now)cur=new Date(Date.UTC(now.getUTCFullYear(),now.getUTCMonth()-1,Math.min(start.getUTCDate(),28)));const next=new Date(Date.UTC(cur.getUTCFullYear(),cur.getUTCMonth()+1,Math.min(start.getUTCDate(),28)));return{cur:cur.toISOString().slice(0,10),next};}

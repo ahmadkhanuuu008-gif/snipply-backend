@@ -7,7 +7,7 @@ const K = require('../services/apiKeys');
 
 const TOOLS = [
   { name: 'snipply_usage', tool: null, title: 'Snipply credits & usage',
-    description: 'Check your 100 free MCP credits/month: balance, costs, thumbnail limit (173/day on your own Cloudflare) and reset date. Costs 0 credits.',
+    description: 'Check your 100 free MCP credits/month: balance, costs, thumbnail limit (130/day on your own Cloudflare) and reset date. Costs 0 credits.',
     inputSchema: { type: 'object', properties: {} } },
   { name: 'snipply_ai_clipper', tool: 'clipper', title: 'AI Clipper — 10 strong clips',
     description: 'Plan an AI Clipper run: 10 strong clips from one long video, natural sentence start/end, captions, titles, hashtags. Costs 50 of 100 monthly credits. Rendering runs on your computer/agent following the returned plan.',
@@ -22,7 +22,7 @@ const TOOLS = [
     description: 'Plan reframing one clip (9:16/16:9/1:1/4:5, face-centered). Costs 1 credit per clip. Rendering runs on your computer/agent.',
     inputSchema: { type: 'object', properties: { video_url: { type: 'string' }, ratio: { type: 'string', enum: ['9:16', '16:9', '1:1', '4:5'] }, layout: { type: 'string', enum: ['Fill', 'Fit', 'Split', 'Three', 'Four', 'ScreenShare', 'Gameplay'] } } } },
   { name: 'snipply_thumbnail', tool: 'thumbnail', title: 'Thumbnail Maker',
-    description: 'Check Thumbnail Maker via MCP: 0 credits, up to 173/day, only if Cloudflare is set up in your Snipply account (your own Cloudflare). Returns setup status and remaining today.',
+    description: 'Check Thumbnail Maker via MCP: 0 credits, up to 130/day, only if Cloudflare is set up in your Snipply account (your own Cloudflare). Returns setup status and remaining today.',
     inputSchema: { type: 'object', properties: { title: { type: 'string' }, description: { type: 'string' }, ratio: { type: 'string', enum: ['16:9', '9:16'] }, include_face: { type: 'boolean' } } } },
   { name: 'snipply_refund_failed_render', tool: null, title: 'Refund a failed local render',
     description: 'If a local/agent render fails, refund its credits once within 24h using the plan_token from the tool result.',
@@ -55,9 +55,9 @@ async function callTool(row, name, args = {}) {
   }
   if (def.tool === 'thumbnail') {
     const u = K.usage(row);
-    if (u.thumbnails_remaining <= 0) return text('Thumbnail limit reached: 173/day on your own Cloudflare.', true);
+    if (u.thumbnails_remaining <= 0) return text('Thumbnail limit reached: 130/day on your own Cloudflare.', true);
     const { data: cf } = await supabase.from('cloudflare_keys').select('id').eq('user_id', row.user_id).maybeSingle();
-    if (!cf) return text('Set up Cloudflare in your Snipply account first (Settings > MCP). Thumbnails use your own Cloudflare, up to 173/day, 0 credits.', true);
+    if (!cf) return text('Set up Cloudflare in your Snipply account first (Settings > MCP). Thumbnails use your own Cloudflare, up to 130/day, 0 credits.', true);
     return text({ ok: true, credits_charged: 0, thumbnails_remaining_today: u.thumbnails_remaining, input: args, note: 'Cloudflare is set up. Generate in Snipply Thumbnail Maker or locally with your own Cloudflare token; generation is not proxied through Snipply server.' });
   }
   const burned = await K.burn(row, def.tool);
@@ -99,7 +99,7 @@ const SETUP = `Set up Snipply (MCP) for this user. Do it yourself, step by step:
 2. Add it as a custom connector / MCP server named exactly "Snipply" (normal Snipply logo: https://snipplytools.vercel.app/favicon.svg). Sign-in required: OAuth discovery at https://snipply-backend-production.up.railway.app/.well-known/oauth-protected-resource/mcp/v1 — the user just signs in to their Snipply account and approves. No token paste.
 3. Only if your agent cannot do OAuth sign-in: ask the user for an MCP token from https://snipplytools.vercel.app/settings#mcp and use header Authorization: Bearer <token>. Never invent a token.
 4. Verify with snipply_usage and show the user their credits.
-5. Tools: snipply_ai_clipper (50 credits, 10 strong clips), snipply_add_captions (5/video), snipply_auto_edit (15), snipply_thumbnail (0, up to 173/day on user's own Cloudflare), snipply_reframe (1/clip), snipply_usage, snipply_refund_failed_render.
+5. Tools: snipply_ai_clipper (50 credits, 10 strong clips), snipply_add_captions (5/video), snipply_auto_edit (15), snipply_thumbnail (0, up to 130/day on user's own Cloudflare), snipply_reframe (1/clip), snipply_usage, snipply_refund_failed_render.
 6. 100 free credits/month. When credits finish, tell the user the reset date from snipply_usage (same date next month from their start date). Rendering runs on the user's computer/agent following the tool plan.
 Human guide: https://snipplytools.vercel.app/mcp
 `;

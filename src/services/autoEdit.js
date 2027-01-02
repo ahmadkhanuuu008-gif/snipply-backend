@@ -234,7 +234,9 @@ async function renderAutoEdit({ inputPath, outputPath, words, duration, exportSi
   }
   const plan = await buildPlan(words, duration);
   if (!motionGraphics) { plan.graphics = []; plan.transitions = []; plan.sfx = [];
-    plan.agents.push({ agent: 'Motion/SFX agent', detail: 'motion graphics OFF — clean cuts, captions, camera only' }); }
+    const mi = plan.agents.findIndex((a) => a.agent === 'Motion/SFX agent');
+    const off = { agent: 'Motion/SFX agent', detail: 'motion graphics OFF — clean cuts, captions, camera only' };
+    if (mi >= 0) plan.agents[mi] = off; else plan.agents.push(off); }
   plan.agents.splice(1, 0, { agent: 'Cut agent', detail: `removed ${cut.removedSilence}s silence, ${cut.removedFillers} fillers, ${cut.removedRepeats} repeats` });
   plan.cut = { removedSilence: cut.removedSilence, removedFillers: cut.removedFillers, newDuration: duration };
   if (onAgents) { try { await onAgents(plan.agents); } catch {} }
@@ -263,7 +265,11 @@ async function renderAutoEdit({ inputPath, outputPath, words, duration, exportSi
   const fx = (plan.transitions || []).map((tr) => tr.type === 'blur_hit'
     ? `boxblur=luma_radius=10:luma_power=2:enable='between(t,${tr.at.toFixed(2)},${(tr.at + 0.25).toFixed(2)})'`
     : `drawgrid=w=${Math.round(13*u2)}:h=ih:t=2:c=white@0.85:enable='between(t,${tr.at.toFixed(2)},${(tr.at + 0.35).toFixed(2)})',eq=brightness=0.55:enable='between(t,${(tr.at + 0.1).toFixed(2)},${(tr.at + 0.22).toFixed(2)})'`).join(',');
-  const glitch = fx || `drawgrid=w=${Math.round(13*u2)}:h=ih:t=2:c=black@0.6:enable='between(t,${t.glitch.toFixed(2)},${(t.glitch+0.33).toFixed(2)})',eq=brightness=0.55:enable='between(t,${(t.glitch+0.1).toFixed(2)},${(t.glitch+0.22).toFixed(2)})'`;
+  // Motion graphics OFF means no glitch/grid/flash either — never fall
+  // back to a grid effect the user just turned off.
+  const glitch = fx || (motionGraphics
+    ? `drawgrid=w=${Math.round(13*u2)}:h=ih:t=2:c=black@0.6:enable='between(t,${t.glitch.toFixed(2)},${(t.glitch+0.33).toFixed(2)})',eq=brightness=0.55:enable='between(t,${(t.glitch+0.1).toFixed(2)},${(t.glitch+0.22).toFixed(2)})'`
+    : 'null');
   // Circle segment: fg circle-masked zoom over darkened bg
   const r = Math.round(W * 0.29), cx = W / 2, cy = Math.round(H * 0.405);
   const vf = [

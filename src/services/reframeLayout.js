@@ -10,6 +10,9 @@ const RATIOS = { '9:16': [1080, 1920], '16:9': [1920, 1080], '1:1': [1080, 1080]
 const LAYOUTS = ['fill', 'fit', 'split', 'three', 'four', 'screenshare', 'gameplay'];
 const CROPS = ['original', '4:3', '1:1'];
 const even = (n) => Math.max(2, Math.round(n / 2) * 2);
+// Offsets may legitimately be 0; even() would force 2 and push a
+// full-height crop 2px past the frame edge.
+const even0 = (n) => Math.max(0, Math.round(n / 2) * 2);
 const clamp = (v, lo, hi) => Math.min(Math.max(v, lo), Math.max(lo, hi));
 
 function faceCenter(track) {
@@ -28,16 +31,16 @@ function sourceRegion(iw, ih, crop, track) {
   const c = faceCenter(track);
   const vertical = h > w;
   return {
-    x: even(clamp(c.x * iw - w * (vertical ? 0.47 : 0.5), 0, iw - w)),
+    x: even0(clamp(c.x * iw - w * (vertical ? 0.47 : 0.5), 0, iw - w)),
     // faceCenter y is box center; eyes are a bit above it, target upper third
-    y: even(clamp((c.y - 0.03) * ih - h * (vertical ? 0.32 : 0.42), 0, ih - h)),
+    y: even0(clamp((c.y - 0.03) * ih - h * (vertical ? 0.32 : 0.42), 0, ih - h)),
     w, h,
   };
 }
 
 // One cell: crop sub-region of the source region, scale-to-fill cell size.
 function cell(region, sub, cw, ch) {
-  const sx = even(region.x + sub.x * region.w), sy = even(region.y + sub.y * region.h);
+  const sx = even0(region.x + sub.x * region.w), sy = even0(region.y + sub.y * region.h);
   const sw = even(sub.w * region.w), sh = even(sub.h * region.h);
   const vx = ch > cw ? 0.47 : 0.5, vy = ch > cw ? 0.35 : 0.5;
   return `crop=${sw}:${sh}:${sx}:${sy},scale=${cw}:${ch}:force_original_aspect_ratio=increase:flags=lanczos,crop=${cw}:${ch}:(iw-${cw})*${vx}:(ih-${ch})*${vy},setsar=1`;
@@ -95,8 +98,8 @@ async function buildLayoutFilter({ ratio, layout, crop, iw, ih, fps = 30, track 
   const c = faceCenter(track);
   const camSide = Math.min(region.w, region.h);
   const camRegion = {
-    x: even(clamp(c.x * iw - camSide / 2, region.x, region.x + region.w - camSide)),
-    y: even(clamp(c.y * ih - camSide / 2, region.y, region.y + region.h - camSide)),
+    x: even0(clamp(c.x * iw - camSide / 2, region.x, region.x + region.w - camSide)),
+    y: even0(clamp(c.y * ih - camSide / 2, region.y, region.y + region.h - camSide)),
     w: even(camSide), h: even(camSide),
   };
   return `[0:v]split=2[main][cam];` +

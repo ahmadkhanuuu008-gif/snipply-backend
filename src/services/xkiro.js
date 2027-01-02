@@ -90,7 +90,7 @@ function xkiroKeys(env = process.env) {
 }
 /** One key lane per job/agent (stable), so parallel agents spread across
  *  keys and their separate quotas instead of doubling every call. */
-const JOB_ORDER = ['clipping','hook','caption','motion','qc','cut','translate','hinglish','thumbnailPrompt','title','image','tts','clipTitle','viralHook','socialCaption','hashtags','descriptions','categorization','summarization','timestamp','videoUnderstanding','subtitleCorrection','chatbot','moderation','thumbnailText'];
+const JOB_ORDER = ['clipping','caption','hook','motion','qc','cut','translate','hinglish','thumbnailPrompt','title','image','tts','clipTitle','viralHook','socialCaption','hashtags','descriptions','categorization','summarization','timestamp','videoUnderstanding','subtitleCorrection','chatbot','moderation','thumbnailText'];
 function xkiroLane(job, env = process.env) {
   const keys = xkiroKeys(env);
   if (!keys.length) return null;

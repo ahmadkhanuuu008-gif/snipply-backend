@@ -46,6 +46,35 @@ const MODEL = '@cf/black-forest-labs/flux-1-schnell';
 const FACE_MODEL = '@cf/black-forest-labs/flux-2-klein-4b';
 const hint = (k) => (k ? `…${k.slice(-4)}` : undefined);
 
+// Exact chosen options: a provided-but-invalid ratio/style/face photo is
+// an error, never silently swapped for a default the user did not pick
+// (same rule as Reframing). Validated before the Cloudflare-connected
+// check so users get the real reason first.
+function validateGenerateInput(body) {
+  const prompt = String(body?.prompt || '').trim().slice(0, 1200);
+  const title = String(body?.title || '').trim().slice(0, 80);
+  if (!prompt) return { error: 'Describe your thumbnail first.' };
+  if (body?.ratio != null && !['16:9', '9:16'].includes(body.ratio)) {
+    return { error: 'Choose a ratio: 16:9, 9:16' };
+  }
+  if (body?.style != null && !THUMB_STYLES[body.style]) {
+    return { error: `Choose a style: ${Object.keys(THUMB_STYLES).join(', ')}` };
+  }
+  let faceBuf = null; let faceType = 'image/jpeg';
+  const faceRaw = typeof body?.faceImage === 'string' ? body.faceImage : '';
+  if (faceRaw) {
+    const m = faceRaw.match(/^data:(image\/(?:jpeg|png|webp));base64,([A-Za-z0-9+/=]+)$/);
+    if (!m || m[2].length > 2_800_000) return { error: 'That face photo could not be read. Upload a JPG or PNG photo of your face.' };
+    faceType = m[1]; faceBuf = Buffer.from(m[2], 'base64');
+    const magicOk = (faceType === 'image/jpeg' && faceBuf[0] === 0xff && faceBuf[1] === 0xd8)
+      || (faceType === 'image/png' && faceBuf[0] === 0x89 && faceBuf[1] === 0x50)
+      || (faceType === 'image/webp' && faceBuf.toString('ascii', 0, 4) === 'RIFF');
+    if (!magicOk || faceBuf.length < 1000) return { error: 'That face photo could not be read. Upload a JPG or PNG photo of your face.' };
+  }
+  return { prompt, title, vertical: body?.ratio === '9:16',
+    style: body?.style || 'viral', faceBuf, faceType };
+}
+
 function encKey() {
   const secret = process.env.CLOUDFLARE_ENCRYPTION_SECRET || process.env.SUPABASE_SERVICE_ROLE_KEY || '';
   return crypto.createHash('sha256').update(`snipply-cloudflare:${secret}`).digest();
@@ -114,11 +143,9 @@ router.delete('/key', auth, async (req, res) => {
 // Generate one clean YouTuber-style thumbnail background (16:9).
 router.post('/generate', auth, async (req, res) => {
   try {
-    const prompt = String(req.body?.prompt || '').trim().slice(0, 1200);
-    const title = String(req.body?.title || '').trim().slice(0, 80);
-    const vertical = req.body?.ratio === '9:16';
-    const style = THUMB_STYLES[req.body?.style] ? req.body.style : 'viral';
-    if (!prompt) return res.status(400).json({ error: 'Describe your thumbnail first.' });
+    const input = validateGenerateInput(req.body);
+    if (input.error) return res.status(400).json({ error: input.error });
+    const { prompt, title, vertical, style } = input;
     const creds = await getCreds(req.user.id);
     if (!creds) return res.status(400).json({ error: 'Connect Cloudflare first: paste your Account ID and Workers AI token above. Your own free Cloudflare gives you about 130 thumbnails a day.', code: 'cloudflare_not_connected' });
     // User scene FIRST and verbatim (models weight early tokens): subject,
@@ -129,19 +156,7 @@ router.post('/generate', auth, async (req, res) => {
     const titleSpace = vertical
       ? 'Keep the top area simple, darker and uncluttered as empty space for a big title added later; main subject large in the lower two thirds, pointing or looking up toward the title.'
       : 'Person or main subject large on the right side, pointing or looking toward the object in the center-left; keep the left-middle simple, darker and uncluttered as empty space for a big title added later.';
-    // Uploaded face photo (data URL, frontend downscales to <=511px —
-    // FLUX.2 reference inputs must be smaller than 512x512).
-    let faceBuf = null; let faceType = 'image/jpeg';
-    const faceRaw = typeof req.body?.faceImage === 'string' ? req.body.faceImage : '';
-    if (faceRaw) {
-      const m = faceRaw.match(/^data:(image\/(?:jpeg|png|webp));base64,([A-Za-z0-9+/=]+)$/);
-      if (!m || m[2].length > 2_800_000) return res.status(400).json({ error: 'That face photo could not be read. Upload a JPG or PNG photo of your face.' });
-      faceType = m[1]; faceBuf = Buffer.from(m[2], 'base64');
-      const magicOk = (faceType === 'image/jpeg' && faceBuf[0] === 0xff && faceBuf[1] === 0xd8)
-        || (faceType === 'image/png' && faceBuf[0] === 0x89 && faceBuf[1] === 0x50)
-        || (faceType === 'image/webp' && faceBuf.toString('ascii', 0, 4) === 'RIFF');
-      if (!magicOk || faceBuf.length < 1000) return res.status(400).json({ error: 'That face photo could not be read. Upload a JPG or PNG photo of your face.' });
-    }
+    const { faceBuf, faceType } = input;
     const width = vertical ? 576 : 1024; const height = vertical ? 1024 : 576;
     // Thumbnail text (Creative LLM lane): only spend AI when the user gave
     // no title; deterministic fallback always returns usable 2-4 words.
@@ -208,3 +223,5 @@ router.post('/generate', auth, async (req, res) => {
 });
 
 module.exports = router;
+module.exports.validateGenerateInput = validateGenerateInput;
+module.exports.THUMB_STYLES = THUMB_STYLES;

@@ -32,7 +32,7 @@ function balanceOf(user, now = new Date()) {
   // allowance for that month only: 3600 + 1000 = 4600, added to remaining.
   const bonus = user?.referral_bonus_month === monthKey(now) ? (user?.referral_bonus_credits || 0) : 0;
   const limit = Math.max(user?.credits_limit > 0 ? user.credits_limit : 0, MONTHLY_CREDITS) + bonus;
-  const used = needsReset(user?.last_reset) ? 0 : (user?.credits_used || 0);
+  const used = needsReset(user?.last_reset, now) ? 0 : (user?.credits_used || 0);
   return { balance: Math.max(0, limit - used), used, limit };
 }
 
