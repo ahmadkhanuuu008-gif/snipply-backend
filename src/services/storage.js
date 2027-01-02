@@ -1,4 +1,6 @@
 const { createClient } = require('@supabase/supabase-js');
+const { S3Client, PutObjectCommand, GetObjectCommand, HeadObjectCommand, DeleteObjectsCommand } = require('@aws-sdk/client-s3');
+const { getSignedUrl: s3GetSignedUrl } = require('@aws-sdk/s3-request-presigner');
 const fs = require('fs');
 const https = require('https');
 const { once } = require('events');
@@ -9,6 +11,54 @@ const supabase = createClient(
 );
 
 const BUCKET = 'snipply-videos';
+
+// Cloudflare R2 (optional, alongside Supabase): Ahmad pastes these himself
+// in Railway variables, never in chat. When all are set, new uploads go to
+// R2 (10GB free, no 50MB object cap, free egress); reads check R2 first and
+// fall back to Supabase so older videos keep working. When unset, Supabase
+// is used exactly as before. Do not pay/activate R2 from code.
+const R2 = {
+  accountId: process.env.R2_ACCOUNT_ID || '',
+  accessKeyId: process.env.R2_ACCESS_KEY_ID || '',
+  secretAccessKey: process.env.R2_SECRET_ACCESS_KEY || '',
+  bucket: process.env.R2_BUCKET || 'snipply-videos',
+  endpoint: process.env.R2_ENDPOINT || '',
+};
+const r2Configured = () => !!(R2.accessKeyId && R2.secretAccessKey && R2.bucket && (R2.accountId || R2.endpoint));
+let _r2 = null;
+function r2Client() {
+  if (!_r2) _r2 = new S3Client({
+    region: 'auto',
+    endpoint: R2.endpoint || `https://${R2.accountId}.r2.cloudflarestorage.com`,
+    credentials: { accessKeyId: R2.accessKeyId, secretAccessKey: R2.secretAccessKey },
+  });
+  return _r2;
+}
+function storageSummary() {
+  return {
+    primary: r2Configured() ? 'cloudflare-r2' : 'supabase',
+    providers: {
+      supabase: { configured: !!(process.env.SUPABASE_URL && process.env.SUPABASE_SERVICE_ROLE_KEY), bucket: BUCKET },
+      cloudflare_r2: { configured: r2Configured(), bucket: r2Configured() ? R2.bucket : null,
+        env_needed: r2Configured() ? [] : ['R2_ACCOUNT_ID','R2_ACCESS_KEY_ID','R2_SECRET_ACCESS_KEY','R2_BUCKET'] },
+    },
+    fallback: 'supabase',
+  };
+}
+async function r2Exists(fileKey) {
+  if (!r2Configured()) return false;
+  try { await r2Client().send(new HeadObjectCommand({ Bucket: R2.bucket, Key: fileKey })); return true; }
+  catch { return false; }
+}
+function streamLength(body) {
+  if (Buffer.isBuffer(body)) return body.length;
+  if (body && body.path) { try {
+    const size = fs.statSync(body.path).size;
+    const start = body.start || 0; const end = body.end != null ? body.end : size - 1;
+    return end - start + 1;
+  } catch {} }
+  return undefined;
+}
 
 // Supabase Storage hard-caps a single object at 50MB on this project.
 // Verified 2026-12-30: 50MB -> 200, 51MB -> 413 EntityTooLarge on BOTH the
@@ -22,6 +72,9 @@ const MANIFEST_SUFFIX = '.manifest.json';
 const partName = (fileKey, i) => `${fileKey}.part${String(i).padStart(3, '0')}`;
 
 async function getPresignedUploadUrl(fileKey, contentType) {
+  if (r2Configured()) {
+    return s3GetSignedUrl(r2Client(), new PutObjectCommand({ Bucket: R2.bucket, Key: fileKey, ContentType: contentType }), { expiresIn: 3600 });
+  }
   const { data, error } = await supabase.storage
     .from(BUCKET)
     .createSignedUploadUrl(fileKey);
@@ -34,6 +87,9 @@ async function getPresignedDownloadUrl(fileKey) {
 }
 
 async function getSignedUrl(fileKey, ttlSeconds = 3600) {
+  if (await r2Exists(fileKey)) {
+    return s3GetSignedUrl(r2Client(), new GetObjectCommand({ Bucket: R2.bucket, Key: fileKey }), { expiresIn: ttlSeconds });
+  }
   const { data, error } = await supabase.storage
     .from(BUCKET)
     .createSignedUrl(fileKey, ttlSeconds);
@@ -42,6 +98,10 @@ async function getSignedUrl(fileKey, ttlSeconds = 3600) {
 }
 
 async function uploadFile(fileKey, fileBuffer, contentType) {
+  if (r2Configured()) {
+    await r2Client().send(new PutObjectCommand({ Bucket: R2.bucket, Key: fileKey, Body: fileBuffer, ContentType: contentType, ContentLength: streamLength(fileBuffer) }));
+    return fileKey;
+  }
   const { error } = await supabase.storage
     .from(BUCKET)
     .upload(fileKey, fileBuffer, {
@@ -87,6 +147,12 @@ async function clearStoredFile(fileKey) {
 // never has to be held in the heap.
 async function uploadVideoFile(filePath, fileKey, contentType = 'video/mp4') {
   const size = fs.statSync(filePath).size;
+  if (r2Configured()) {
+    try {
+      await r2Client().send(new PutObjectCommand({ Bucket: R2.bucket, Key: fileKey, Body: fs.createReadStream(filePath), ContentType: contentType, ContentLength: size }));
+      return { parts: 0, size, provider: 'cloudflare-r2' };
+    } catch (e) { console.error('[storage] R2 upload failed, falling back to Supabase:', e.message); }
+  }
   await clearStoredFile(fileKey);
 
   if (size <= MAX_OBJECT_BYTES) {
@@ -133,6 +199,10 @@ function downloadUrlToFile(url, dest, redirects = 0) {
 
 // Download a stored video to disk, reassembling split parts when present.
 async function downloadVideoFile(fileKey, destPath) {
+  if (await r2Exists(fileKey)) {
+    await downloadUrlToFile(await getSignedUrl(fileKey), destPath);
+    return { parts: 0, size: fs.statSync(destPath).size, provider: 'cloudflare-r2' };
+  }
   const manifest = await getManifest(fileKey);
   if (!manifest) {
     await downloadUrlToFile(await getPresignedDownloadUrl(fileKey), destPath);
@@ -175,6 +245,9 @@ async function getVideoSourceUrl(fileKey) {
 }
 
 async function deleteFile(fileKey) {
+  if (r2Configured()) {
+    try { await r2Client().send(new DeleteObjectsCommand({ Bucket: R2.bucket, Delete: { Objects: [{ Key: fileKey }, { Key: fileKey + MANIFEST_SUFFIX }] } })); } catch {}
+  }
   const manifest = await getManifest(fileKey);
   const keys = [fileKey, fileKey + MANIFEST_SUFFIX];
   if (manifest) for (let i = 0; i < manifest.parts; i++) keys.push(partName(fileKey, i));
@@ -190,5 +263,7 @@ module.exports = {
   uploadVideoFile,
   downloadVideoFile,
   getManifest,
-  deleteFile
+  deleteFile,
+  storageSummary,
+  r2Configured
 };
