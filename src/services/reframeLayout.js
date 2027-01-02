@@ -6,7 +6,7 @@
 // right-side buttons), nothing important in top/bottom UI zones.
 const { buildReframeChain } = require('./reframe');
 
-const RATIOS = { '9:16': [1080, 1920], '16:9': [1920, 1080], '1:1': [1080, 1080], '4:5': [1080, 1350] };
+const RATIOS = { '9:16': [1080, 1920], '16:9': [1920, 1080], '1:1': [1080, 1080], '4:5': [1080, 1350], '3:4': [1080, 1440] };
 const LAYOUTS = ['fill', 'fit', 'split', 'three', 'four', 'screenshare', 'gameplay'];
 const CROPS = ['original', '4:3', '1:1'];
 const even = (n) => Math.max(2, Math.round(n / 2) * 2);

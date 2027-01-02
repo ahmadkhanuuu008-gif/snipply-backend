@@ -81,10 +81,11 @@ async function getVideoInfo(videoPath) {
 async function makeClip(videoPath, start, end, outputPath, ratio = '9:16', exportSize = 'auto', options = {}) {
   const duration = Math.max(0.5, end - start);
   const { w, h } = getAspectDimensions(ratio, exportSize);
-  // MediaPipe face-tracking reframe: crop window follows the face (centered),
-  // then scale to export size. Any failure falls back to center crop-to-fill.
+  // MediaPipe face tracking is AUTOMATIC in clipping — no user option or
+  // toggle. Crop window follows the face, then scale to export size.
+  // Only if MediaPipe/no-face is unavailable does it fall back to center crop.
   let vf = reframeFilter(w, h);
-  if (options.followFace !== false) {
+  {
     try {
       const { iw, ih, fps } = await getVideoInfo(videoPath);
       if (iw > 0 && ih > 0 && Math.abs(iw / ih - w / h) > 0.02) {

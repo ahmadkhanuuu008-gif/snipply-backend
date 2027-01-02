@@ -26,9 +26,14 @@ const uploadSingle = (req, res, next) => upload.single('file')(req, res, (err) =
 });
 
 router.post('/', auth, turnstile, uploadSingle, async (req, res) => {
-  const ratio = RATIOS[req.body?.ratio] ? req.body.ratio : '9:16';
-  const layout = LAYOUTS.includes(req.body?.layout) ? req.body.layout : 'fill';
-  const crop = CROPS.includes(req.body?.crop) ? req.body.crop : 'original';
+  // Exact chosen options: a provided-but-invalid choice is an error,
+  // never silently swapped for a default the user did not pick.
+  const ratio = req.body?.ratio || '9:16';
+  const layout = req.body?.layout || 'fill';
+  const crop = req.body?.crop || 'original';
+  if (!RATIOS[ratio]) return res.status(400).json({ error: `Choose a ratio: ${Object.keys(RATIOS).join(', ')}` });
+  if (!LAYOUTS.includes(layout)) return res.status(400).json({ error: `Choose a layout: ${LAYOUTS.join(', ')}` });
+  if (!CROPS.includes(crop)) return res.status(400).json({ error: `Choose a crop: ${CROPS.join(', ')}` });
   if (!req.file) return res.status(400).json({ error: 'Upload a video file first.' });
   const inPath = req.file.path;
   const outPath = `${inPath}-reframed.mp4`;
@@ -45,10 +50,18 @@ router.post('/', auth, turnstile, uploadSingle, async (req, res) => {
       '-c:a', 'aac', '-b:a', '160k', '-ar', '48000', '-movflags', '+faststart', '-threads', '1', '-y', outPath],
       { timeout: 10 * 60 * 1000, maxBuffer: 16 * 1024 * 1024 });
     const [W, H] = RATIOS[ratio];
+    // Verify the rendered MP4 is exactly the chosen size before sending it.
+    const outInfo = await getVideoInfo(outPath);
+    if (outInfo.iw !== W || outInfo.ih !== H) {
+      throw new Error(`Reframe size mismatch: chose ${ratio} ${W}x${H}, rendered ${outInfo.iw}x${outInfo.ih}`);
+    }
     console.log(`[reframe-tool] ${layout}/${ratio}/crop=${crop} ${iw}x${ih} -> ${W}x${H} faceTrack=${track ? track.length : 0}`);
     res.setHeader('Content-Type', 'video/mp4');
     res.setHeader('Content-Disposition', `attachment; filename="snipply-reframe-${ratio.replace(':', 'x')}-${layout}.mp4"`);
     res.setHeader('X-Reframe-Size', `${W}x${H}`);
+    res.setHeader('X-Reframe-Ratio', ratio);
+    res.setHeader('X-Reframe-Layout', layout);
+    res.setHeader('X-Reframe-Crop', crop);
     fs.createReadStream(outPath).pipe(res).on('close', () => {
       fs.rm(inPath, { force: true }, () => {}); fs.rm(outPath, { force: true }, () => {});
     });

@@ -292,7 +292,7 @@ async function processVideoJob(data) {
       const rawPath = path.join(tmpDir, `raw-${i}.mp4`);
 
       if (!fs.existsSync(videoPath)) throw new Error('Input video file missing before clip cutting');
-      await makeClip(videoPath, moment.start, moment.end, rawPath, aspectRatio, exportSize, { intermediate: captionsEnabled, followFace: settings.followFace !== false });
+      await makeClip(videoPath, moment.start, moment.end, rawPath, aspectRatio, exportSize, { intermediate: captionsEnabled }); // MediaPipe face tracking automatic, no toggle
       rawClips.push(rawPath);
       console.log(`[worker] clip ${i + 1}/${moments.length} cut`);
     }

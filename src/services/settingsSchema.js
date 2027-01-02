@@ -148,7 +148,7 @@ function validateSettings(input) {
       String(s.exportSize) !== 'auto') {
     errors.push(`exportSize must be one of: ${EXPORT_SIZES.join(', ')} (or auto)`);
   }
-  const followFace = asBool(s.followFace, true);
+  const followFace = true; // MediaPipe automatic in clipping, no user toggle
 
   // ── Selection ─────────────────────────────────────────────────────────────
   // Standard lengths keep target ranges; any other numeric length (10-180s,
